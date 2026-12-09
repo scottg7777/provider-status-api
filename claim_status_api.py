@@ -101,35 +101,38 @@ def _norm_name(value: str | None) -> str:
     return re.sub(r"[^a-z0-9]", "", (value or "").lower())
 
 
-async def resolve_ocr_payers(rows: list[dict[str, Any]], request: Request, mock: bool) -> None:
-    """Map each OCR'd payer name to a payer ID with the existing payer lookup. Anything but an exact name match is
-    flagged for the biller. Skipped when neither mock mode nor a Stedi key is available (no network calls)."""
-    todo = [r for r in rows if r.get("ocr") and r["data"].get("payer_name") and not r["data"].get("payer_id")]
-    if not todo or not (mock or stedi_client.is_configured()):
+def nppes_enabled(mock: bool) -> bool:
+    """NPPES (public CMS registry; only NPIs and provider names are sent). Off in mock mode and via CLAIM_STATUS_NPPES_LOOKUP=0."""
+    return not mock and os.environ.get("CLAIM_STATUS_NPPES_LOOKUP", "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
+async def enrich_review_rows(rows: list[dict[str, Any]], request: Request, mock: bool) -> None:
+    """Look up and fill missing payer IDs (all rows) and provider names / NPIs (NPPES). Every fill is flagged for confirmation.
+    Skipped quietly when there is nothing to look up with; never raises."""
+    import claim_status_enrich as enrich
+    from clients.npi_util import validate_npi
+
+    payers = mock or stedi_client.is_configured()
+    nppes = nppes_enabled(mock)
+    needs = any((r["data"].get("payer_name") and not r["data"].get("payer_id")) or r["data"].get("billing_npi") or r["data"].get("rendering_npi")
+                or r["data"].get("billing_provider_name") or r["data"].get("rendering_provider_name") for r in rows)
+    if not rows or not needs or not (payers or nppes):
         return
-    resolver = cs.PayerResolver(claim_client(request), mock=mock)
-    for r in todo:
-        info = r["ocr"]["fields"].setdefault("payer_id", {"confidence": 100, "flagged": False, "reason": ""})
-        try:
-            res = await resolver.resolve(r["data"]["payer_name"], "")
-        except Exception:
-            res = {"error": "lookup_failed"}
-        if res.get("error") == "ambiguous":
-            names = ", ".join(f"{c['name']} ({c['id']})" for c in (res.get("candidates") or [])[:4])
-            info.update(confidence=40, flagged=True, reason=f"Several payers match - choose one: {names}")
-        elif res.get("error"):
-            info.update(confidence=30, flagged=True, reason="Payer not found in the payer list - enter the payer ID from the insurance card")
-        elif res.get("payer_id"):
-            r["data"]["payer_id"] = str(res["payer_id"])
-            exact = _norm_name(res.get("name")) == _norm_name(r["data"]["payer_name"])
-            if exact:
-                info.update(confidence=95, flagged=False, reason="")
-            else:
-                info.update(confidence=70, flagged=True, reason=f"Matched by name to {res.get('name')} - confirm the payer")
-            if res.get("claim_status_support") == "NOT_SUPPORTED":
-                info.update(flagged=True, reason=(info["reason"] + " ").lstrip() + "This payer does not support claim status")
-        if info["flagged"] and "payer_id" not in r["ocr"]["flagged"]:
-            r["ocr"]["flagged"].append("payer_id")
+    try:
+        await enrich.enrich_rows(
+            rows,
+            resolver=cs.PayerResolver(claim_client(request), mock=mock),
+            nppes_client=request.app.state.http,
+            payers=payers,
+            nppes=nppes,
+            validate=cs_input.validate_row,
+            valid_npi=validate_npi,
+            norm_name=_norm_name,
+        )
+    except Exception as exc:  # enrichment is best-effort; the biller can still fill the cells by hand
+        import logging
+
+        logging.getLogger("claim_status").warning("row enrichment failed: %s", exc.__class__.__name__)
 
 
 @router.post("/parse")
@@ -155,7 +158,7 @@ async def parse(request: Request, file: UploadFile | None = File(None), files: l
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Couldn't read this file ({exc.__class__.__name__}).") from exc
-    await resolve_ocr_payers(parsed["rows"], request, mock_enabled())
+    await enrich_review_rows(parsed["rows"], request, mock_enabled())
     guard_rows(parsed["rows"], mock_enabled())
     parsed["valid_count"] = sum(1 for r in parsed["rows"] if not r["errors"])
     parsed["error_count"] = parsed["count"] - parsed["valid_count"]
@@ -163,8 +166,11 @@ async def parse(request: Request, file: UploadFile | None = File(None), files: l
 
 
 @router.post("/validate")
-async def validate(payload: RowsIn) -> dict[str, Any]:
-    rows = guard_rows(cs_input.validate_rows(payload.rows), mock_enabled())
+async def validate(payload: RowsIn, request: Request) -> dict[str, Any]:
+    """'Re-check edits': re-validates the rows and re-runs the look-ups for anything still blank (payer ID, provider name/NPI)."""
+    rows = cs_input.validate_rows(payload.rows)
+    await enrich_review_rows(rows, request, mock_enabled())
+    rows = guard_rows(rows, mock_enabled())
     return {"rows": rows, "count": len(rows), "valid_count": sum(1 for r in rows if not r["errors"])}
 
 
@@ -217,9 +223,17 @@ async def create_batch(payload: BatchIn, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"{len(unconfirmed)} claim(s) read from scans/PDFs haven't been confirmed. Check the highlighted fields and "
                                                      "confirm each row before sending.")
     rows = guard_rows(cs_input.validate_rows(payload.rows), mock)
+    import claim_status_enrich as enrich
+
+    pending = [r for r in rows if enrich.pending_autofill(r)]
+    if pending:
+        raise HTTPException(status_code=400, detail=f"{len(pending)} claim(s) have values that were looked up and filled in (payer ID, provider name or NPI). "
+                                                     "Check the highlighted fields and confirm each row before sending.")
     for r in rows:  # keep only non-sensitive provenance with the saved batch (no file names, no field text)
         if r.get("ocr"):
             r["ocr"] = {"confirmed": True, "extractor": r["ocr"]["extractor"], "page": r["ocr"]["page"]}
+        if r.get("autofill"):
+            r["autofill"] = {"confirmed": True, "fields": sorted(r["autofill"].get("fields") or {})}
     batch = {
         "id": store.new_batch_id(),
         "name": (payload.name or "").strip() or f"Batch {datetime.now().strftime('%Y-%m-%d %H:%M')}",

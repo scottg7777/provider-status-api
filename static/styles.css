@@ -524,3 +524,4 @@ tr:hover td { background: #f8fbfb; }
 
 .auth-user { font-size: 0.85rem; color: inherit; opacity: 0.9; white-space: nowrap; }
 .auth-user a { color: inherit; text-decoration: underline; }
+.cs-alts { margin-top: 2px; color: #425a66; } .cs-alts select { font-size: 0.78rem; max-width: 260px; }

@@ -116,6 +116,36 @@ def fix_state_suffix(name: str) -> str:
     return name
 
 
+def choose_payer_name(header_lines: list[str], header_conf: float, plan_text: str | None, plan_conf: float) -> tuple[str, float]:
+    """Payer name from the carrier block (top right) cross-checked with box 11c (insurance plan name).
+
+    Keeps the FULL name including a trailing state ('Blue Cross Blue Shield MI'): a state code that OCR put on its own
+    line is re-attached, and when box 11c is the carrier name plus extra words (a state), the longer, consistent name wins."""
+    raw = [clean(h) for h in header_lines if clean(h)]
+    lines: list[str] = []
+    for h in raw:
+        if re.search(r"(?i)page\s*\d|pica|^\W*1500\W*$", h):
+            continue
+        if len(re.sub(r"[^A-Za-z]", "", h)) >= 3:
+            lines.append(h)
+        elif lines and re.fullmatch(r"[A-Za-z]{2}", re.sub(r"[^A-Za-z]", "", h) or "") and re.sub(r"[^A-Za-z]", "", h).upper().replace("L", "I") in US_STATES \
+                and not re.search(r"\s[A-Za-z]{2}$", lines[-1]) and len(lines) == 1:
+            lines[-1] = lines[-1] + " " + re.sub(r"[^A-Za-z]", "", h)  # a lone state code that wrapped onto its own line
+    plan = clean(plan_text or "")
+    name, conf = ("", 0.0)
+    if lines:
+        name, conf = clean(lines[0]), header_conf
+    elif plan:
+        name, conf = plan, plan_conf
+    name = fix_state_suffix(name)
+    if plan and name:
+        plan_fixed = fix_state_suffix(plan)
+        a, b = re.sub(r"[^a-z0-9]", "", name.lower()), re.sub(r"[^a-z0-9]", "", plan_fixed.lower())
+        if b.startswith(a) and len(b) > len(a):  # 11c = carrier name + state / extra words that the carrier block lost
+            name, conf = plan_fixed, min(conf, plan_conf) if plan_conf else conf
+    return name, conf
+
+
 def parse_date_parts(text: str, *, dob: bool, today: date | None = None) -> date | None:
     today = today or date.today()
     s = (text or "").strip()
@@ -687,15 +717,7 @@ def extract_claim(page: Page, *, pool: ThreadPoolExecutor | None = None) -> dict
     f["billed_amount"] = total
 
     # payer
-    header = (res["payer_header"].text or "").split("\n")
-    header = [h.strip() for h in header if len(re.sub(r"[^A-Za-z]", "", h)) >= 3 and not re.search(r"(?i)page\s*\d|pica|^\W*1500\W*$", h)]
-    plan = clean(res["payer_plan"].text)
-    name, conf = ("", 0.0)
-    if header:
-        name, conf = clean(header[0]), res["payer_header"].conf
-    elif plan:
-        name, conf = plan, res["payer_plan"].conf
-    name = fix_state_suffix(name)
+    name, conf = choose_payer_name((res["payer_header"].text or "").split("\n"), res["payer_header"].conf, res["payer_plan"].text, res["payer_plan"].conf)
     f["payer_name"] = F(name, conf, "" if name else "Payer name not read (enter the payer name or ID)")
     f["payer_id"] = F("", 100.0)
 

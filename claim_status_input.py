@@ -41,6 +41,8 @@ COLUMNS: list[tuple[str, str, str]] = [
     ("patient_account_number", "Patient Account #", "optional; your claim/account reference"),
     ("payer_claim_number", "Payer Claim #", "optional; payer ICN / original reference"),
     ("cpt_codes", "CPT Codes", "optional; e.g. 90837 or 90837;90785"),
+    ("billing_provider_name", "Billing Provider Name", "optional; looked up from the NPI (or the NPI from the name) in NPPES"),
+    ("rendering_provider_name", "Rendering Provider Name", "optional; looked up from the NPI (or the NPI from the name) in NPPES"),
 ]
 KEYS = [c[0] for c in COLUMNS]
 
@@ -73,6 +75,8 @@ _ALIASES: dict[str, list[str]] = {
     "patient_account_number": ["patientaccountnumber", "patientaccount", "patientaccountno", "accountnumber", "account", "acct", "acctno", "accountno", "patientacct", "claimid", "encounterid", "box26"],
     "payer_claim_number": ["payerclaimnumber", "payerclaim", "payerclaimno", "claimnumber", "claimno", "icn", "dcn", "originalref", "originalreference", "originalrefno", "tradingpartnerclaimnumber", "payerclaimcontrolnumber", "pccn", "box22"],
     "cpt_codes": ["cptcodes", "cpt", "cptcode", "procedurecodes", "procedurecode", "procedure", "hcpcs", "cpthcpcs"],
+    "billing_provider_name": ["billingprovidername", "billingprovider", "billingname", "practicename", "groupname", "organizationname", "box33"],
+    "rendering_provider_name": ["renderingprovidername", "renderingprovider", "renderingname", "providername", "treatingprovider", "treatingprovidername", "clinician", "servicingprovider"],
 }
 HEADER_MAP: dict[str, str] = {}
 for _key, _aliases in _ALIASES.items():
@@ -478,6 +482,8 @@ def validate_row(raw: dict[str, Any], row_number: int, *, today: date | None = N
                 err(label, "can't be negative")
         except ValueError:
             err(label, "must be a number")
+    for col in ("billing_provider_name", "rendering_provider_name"):
+        data[col] = re.sub(r"\s+", " ", data[col]).strip()[:120]
     data["cpt_codes"] = ";".join(c for c in re.split(r"[;,\s/]+", data["cpt_codes"].upper()) if c)
     return {"row": row_number, "data": data, "errors": errors, "warnings": warnings}
 
@@ -498,5 +504,10 @@ def validate_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                         "flagged": [str(x) for x in (ocr.get("flagged") or []) if isinstance(x, str)][:40],
                         "reviewed": [str(x) for x in (ocr.get("reviewed") or []) if isinstance(x, str)][:40],
                         "confirmed": ocr.get("confirmed") is True}
+        from claim_status_enrich import sanitize_autofill
+
+        af = sanitize_autofill(r.get("autofill") if isinstance(r, dict) else None, v["data"], KEYS)
+        if af and not v.get("ocr"):
+            v["autofill"] = af
         out.append(v)
     return out

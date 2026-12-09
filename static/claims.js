@@ -18,6 +18,7 @@
     ["patient_dob", "Pt DOB", 105], ["patient_gender", "Pt sex", 50], ["dos_from", "DOS from", 105], ["dos_to", "DOS to", 105],
     ["billed_amount", "Billed", 80], ["expected_amount", "Expected", 80], ["patient_account_number", "Acct #", 100],
     ["payer_claim_number", "Payer claim #", 120], ["cpt_codes", "CPT", 90],
+    ["billing_provider_name", "Billing provider", 150], ["rendering_provider_name", "Rendering provider", 150],
   ];
 
   async function api(url, options) {
@@ -64,7 +65,7 @@
       const parsed = await api("/claim-status/parse", { method: "POST", body: fd });
       if (!$("cs-name").value) $("cs-name").value = files.length === 1 ? files[0].name.replace(/\.[^.]+$/, "") : `${files.length} files`;
       showReview(parsed);
-      const flagged = parsed.rows.filter((r) => r.ocr && unreviewed(r).length).length;
+      const flagged = parsed.rows.filter((r) => gate(r) && unreviewed(r).length).length;
       let msg = `${parsed.count} claim(s) read – ${parsed.valid_count} ready, ${parsed.error_count} need fixes.`;
       if (parsed.ocr_count) msg += ` ${parsed.ocr_count} read from scans/PDFs: ${flagged} with fields to check. Confirm each row before sending.`;
       if (parsed.unmapped_columns && parsed.unmapped_columns.length) msg += ` Ignored columns: ${parsed.unmapped_columns.join(", ")}.`;
@@ -97,18 +98,25 @@
     renderReview();
   }
 
-  const reviewedKeys = (r) => (r.ocr && r.ocr.reviewed) || [];
-  const unreviewed = (r) => (r.ocr ? (r.ocr.flagged || []).filter((k) => !reviewedKeys(r).includes(k)) : []);
-  const needsConfirm = (r) => !!(r.ocr && !r.ocr.confirmed);
+  // Per-field flags come from the scan reader (r.ocr) and/or from look-ups that filled a blank (r.autofill: payer ID, provider name, NPI).
+  const fieldInfo = (r, key) => (r.ocr && r.ocr.fields && r.ocr.fields[key]) || (r.autofill && r.autofill.fields && r.autofill.fields[key]) || null;
+  const reviewedKeys = (r) => (r.ocr ? r.ocr.reviewed : r.autofill && r.autofill.reviewed) || [];
+  // Filled-in values gate sending; option-only entries (the value is still blank, e.g. several payers match) just show their choices.
+  const flaggedKeys = (r) => (r.ocr ? r.ocr.flagged || [] : r.autofill ? Object.keys(r.autofill.fields || {}).filter((k) => r.autofill.fields[k].value) : []);
+  const optionKeys = (r) => (r.ocr || !r.autofill ? [] : Object.keys(r.autofill.fields || {}).filter((k) => !r.autofill.fields[k].value && !reviewedKeys(r).includes(k)));
+  const unreviewed = (r) => flaggedKeys(r).filter((k) => !reviewedKeys(r).includes(k));
+  const needsConfirm = (r) => (r.ocr ? !r.ocr.confirmed : !!(r.autofill && flaggedKeys(r).length && !r.autofill.confirmed));
+  const gate = (r) => r.ocr || r.autofill;
 
   function cellMeta(r, key) {
-    const f = r.ocr && r.ocr.fields && r.ocr.fields[key];
+    const f = fieldInfo(r, key);
     if (!f) return { cls: "", title: "" };
     const reviewed = reviewedKeys(r).includes(key);
-    if (f.flagged && !reviewed) {
+    const flagged = r.ocr ? f.flagged : true;
+    if (flagged && !reviewed) {
       return { cls: f.confidence < 40 ? "cs-low cs-low-bad" : "cs-low", title: `Check this field (${f.confidence}% confidence)${f.reason ? ": " + f.reason : ""}` };
     }
-    if (f.flagged && reviewed) return { cls: "cs-reviewed", title: "You edited this field" };
+    if (flagged && reviewed) return { cls: "cs-reviewed", title: "You edited this field" };
     return { cls: "", title: `Read from the form (${f.confidence}% confidence)` };
   }
 
@@ -117,7 +125,7 @@
     const onlyErrors = $("cs-review-errors").checked;
     const rows = p.rows.filter((r) => !onlyErrors || r.errors.length || unreviewed(r).length || needsConfirm(r));
     const notes = (p.notes || []).map((n) => `<div class="callout">${esc(n)}</div>`).join("");
-    const hasOcr = p.rows.some((r) => r.ocr);
+    const hasOcr = p.rows.some((r) => gate(r));
     const head = REVIEW_COLS.map(([, label]) => `<th>${esc(label)}</th>`).join("");
     const body = rows.map((r) => {
       const idx = p.rows.indexOf(r);
@@ -126,17 +134,21 @@
         return `<td><input class="${m.cls}" data-idx="${idx}" data-key="${key}" value="${esc(r.data[key])}" style="width:${w}px" autocomplete="off" spellcheck="false"${m.title ? ` title="${esc(m.title)}"` : ""}></td>`;
       }).join("");
       const flags = unreviewed(r);
-      const flagMsgs = flags.map((k) => {
-        const f = r.ocr.fields[k] || {};
+      const flagMsgs = flags.concat(optionKeys(r)).map((k) => {
+        const f = fieldInfo(r, k) || {};
         const label = (REVIEW_COLS.find((c) => c[0] === k) || [k, k])[1];
-        return `<div class="cs-ocrflag">${esc(label)}: ${esc(f.reason || "low confidence")} (${f.confidence == null ? "?" : f.confidence}%)</div>`;
+        const alts = (f.alternates || []).length
+          ? `<div class="cs-alts">Other options: <select data-alt-idx="${idx}" data-alt-key="${esc(k)}"><option value="">Switch to…</option>${f.alternates.map((a) => `<option value="${esc(a.id)}">${esc(a.name)}${a.name.includes(a.id) ? "" : " (" + esc(a.id) + ")"}</option>`).join("")}</select></div>`
+          : "";
+        return `<div class="cs-ocrflag">${esc(label)}: ${esc(f.reason || "low confidence")} (${f.confidence == null ? "?" : f.confidence}%)${alts}</div>`;
       }).join("");
       const msgs = r.errors.map((m) => `<div class="cs-err">${esc(m)}</div>`).join("") + (r.warnings || []).map((m) => `<div class="cs-warn">${esc(m)}</div>`).join("") + flagMsgs;
       const ok = !r.errors.length && !flags.length && !needsConfirm(r);
       let ocrCell = hasOcr ? "<td></td>" : "";
-      if (r.ocr) {
-        const where = r.ocr.file + (r.ocr.page > 1 || r.ocr.extractor === "OCR" ? " · p" + r.ocr.page : "");
-        const btn = r.ocr.confirmed
+      if (gate(r)) {
+        const where = r.ocr ? r.ocr.file + (r.ocr.page > 1 || r.ocr.extractor === "OCR" ? " · p" + r.ocr.page : "") : "Looked up";
+        const confirmed = r.ocr ? r.ocr.confirmed : r.autofill.confirmed;
+        const btn = confirmed
           ? `<button type="button" class="btn btn-ghost btn-sm cs-confirm is-on" data-confirm="${idx}">✓ Confirmed</button>`
           : `<button type="button" class="btn btn-primary btn-sm cs-confirm" data-confirm="${idx}">${flags.length ? `Confirm (${flags.length} flagged)` : "Confirm"}</button>`;
         ocrCell = `<td class="cs-ocrcell"><div class="muted small">${esc(where)}</div>${btn}</td>`;
@@ -157,16 +169,22 @@
     $("cs-review-body").querySelectorAll("input[data-key]").forEach((inp) => inp.addEventListener("change", () => {
       const r = st.review.rows[Number(inp.dataset.idx)];
       r.data[inp.dataset.key] = inp.value;
-      if (r.ocr) {
-        r.ocr.reviewed = Array.from(new Set([...(r.ocr.reviewed || []), inp.dataset.key]));
-        r.ocr.confirmed = false; // an edit needs a fresh confirmation
-      }
+      markEdited(r, inp.dataset.key);
+      st.review.dirty = true;
+      renderReview();
+    }));
+    $("cs-review-body").querySelectorAll("select[data-alt-idx]").forEach((sel) => sel.addEventListener("change", () => {
+      if (!sel.value) return;
+      const r = st.review.rows[Number(sel.dataset.altIdx)];
+      r.data[sel.dataset.altKey] = sel.value;
+      markEdited(r, sel.dataset.altKey);
       st.review.dirty = true;
       renderReview();
     }));
     $("cs-review-body").querySelectorAll("button[data-confirm]").forEach((btn) => btn.addEventListener("click", () => {
       const r = st.review.rows[Number(btn.dataset.confirm)];
-      r.ocr.confirmed = !r.ocr.confirmed;
+      if (r.ocr) r.ocr.confirmed = !r.ocr.confirmed;
+      else if (r.autofill) r.autofill.confirmed = !r.autofill.confirmed;
       renderReview();
     }));
     $("cs-review-body").querySelectorAll("button[data-remove]").forEach((btn) => btn.addEventListener("click", () => {
@@ -177,10 +195,20 @@
     }));
   }
 
+  function markEdited(r, key) {
+    if (r.ocr) {
+      r.ocr.reviewed = Array.from(new Set([...(r.ocr.reviewed || []), key]));
+      r.ocr.confirmed = false; // an edit needs a fresh confirmation
+    } else if (r.autofill) {
+      r.autofill.reviewed = Array.from(new Set([...(r.autofill.reviewed || []), key]));
+      r.autofill.confirmed = false;
+    }
+  }
+
   function confirmAllClean() {
     let n = 0;
     st.review.rows.forEach((r) => {
-      if (needsConfirm(r) && !r.errors.length && !unreviewed(r).length) { r.ocr.confirmed = true; n += 1; }
+      if (needsConfirm(r) && !r.errors.length && !unreviewed(r).length) { if (r.ocr) r.ocr.confirmed = true; else r.autofill.confirmed = true; n += 1; }
     });
     renderReview();
     status(`${n} row(s) with no flagged fields confirmed. Rows with flagged fields still need your check.`, "is-ok");

@@ -615,13 +615,15 @@ class PayerResolver:
         self._cache: dict[str, dict[str, Any]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
 
-    async def resolve(self, payer_name: str, payer_id: str) -> dict[str, Any]:
-        key = (payer_id or payer_name or "").strip()
+    async def resolve(self, payer_name: str, payer_id: str, *, fuzzy: bool = False, context_state: str | None = None) -> dict[str, Any]:
+        """fuzzy=True (review step only): when several payers match, score them and pick the best one if it is a clear lead
+        ('auto_filled' + alternates). A batch run never uses fuzzy matching - it only sees IDs a person has confirmed."""
+        key = f"{(payer_id or payer_name or '').strip()}|{int(fuzzy)}|{context_state or ''}"
         lock = self._locks.setdefault(key.lower(), asyncio.Lock())
         async with lock:
             if key.lower() in self._cache:
                 return self._cache[key.lower()]
-            result = await self._resolve(payer_name, payer_id)
+            result = await self._resolve(payer_name, payer_id, fuzzy=fuzzy, context_state=context_state)
             self._cache[key.lower()] = result
             return result
 
@@ -640,8 +642,9 @@ class PayerResolver:
         stedi_public.cache_put(ck, matches)
         return matches
 
-    async def _resolve(self, payer_name: str, payer_id: str) -> dict[str, Any]:
+    async def _resolve(self, payer_name: str, payer_id: str, *, fuzzy: bool = False, context_state: str | None = None) -> dict[str, Any]:
         from eligibility import pick_payer
+        import claim_status_enrich as enrich
 
         out = {"payer_id": payer_id or None, "name": payer_name or None, "claim_status_support": None, "error": None, "candidates": []}
         query = payer_id or payer_name
@@ -652,9 +655,28 @@ class PayerResolver:
                 return out
             out["error"] = f"Payer search failed ({exc.__class__.__name__})"
             return out
+        if fuzzy and not payer_id and payer_name:
+            # Second query with state abbreviations spelled out ('... MI' -> '... michigan'); merge by payer ID.
+            expanded = enrich.expand_for_search(payer_name)
+            if expanded and expanded != " ".join(re.sub(r"[^a-z0-9 ]+", " ", payer_name.lower()).split()):
+                try:
+                    extra = await self._search(expanded)
+                except Exception:
+                    extra = []
+                seen = {m.get("primary_payer_id") or m.get("stedi_payer_id") for m in matches}
+                matches = list(matches) + [m for m in extra if (m.get("primary_payer_id") or m.get("stedi_payer_id")) not in seen]
         selected, candidates = pick_payer(query, matches)
         if selected is None and payer_id and payer_name:
             selected, candidates = pick_payer(payer_name, matches) if matches else (None, [])
+        if selected is None and fuzzy and not payer_id and candidates:
+            pick = enrich.choose_payer(payer_name, candidates, context_state)
+            out["alternates"] = pick["alternates"] if pick["reasonable"] else [{"id": s["id"], "name": s["name"]} for s in pick["scored"][:6]]
+            if pick["reasonable"]:
+                selected = pick["best"]["candidate"]
+                out["auto_filled"] = True
+                out["score"] = pick["best"]["score"]
+                out["fill_reason"] = ("from the payer name and the billing provider's state (" + context_state + ")"
+                                      if context_state and "state matches the billing provider" in pick["best"]["reasons"] else "from the payer name")
         if selected is None:
             if payer_id:
                 return out  # trust the explicit payer ID

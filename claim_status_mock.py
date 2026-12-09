@@ -26,16 +26,32 @@ MOCK_PAYERS = [
      "transaction_support": {"claimStatus": "SUPPORTED"}},
     {"stedi_payer_id": "MOCKD", "name": "Paper Only Benefits", "primary_payer_id": "PAPR1", "aliases": ["PAPR1"], "names": ["Paper Only"],
      "transaction_support": {"claimStatus": "NOT_SUPPORTED"}},
+    # Public payer-directory names/IDs (no patient data): the state-suffixed BCBS ambiguity case.
+    {"stedi_payer_id": "MOCKBCMI", "name": "Blue Cross Blue Shield of Michigan", "primary_payer_id": "00710", "aliases": ["00710", "BCBSMI"], "names": ["BCBS Michigan"],
+     "transaction_support": {"claimStatus": "SUPPORTED"}},
+    {"stedi_payer_id": "MOCKBCCMI", "name": "Blue Cross Complete of Michigan", "primary_payer_id": "32002", "aliases": ["32002"], "names": [],
+     "transaction_support": {"claimStatus": "SUPPORTED"}},
+    {"stedi_payer_id": "MOCKCCMI", "name": "CareCentrix Blue Cross Blue Shield Michigan", "primary_payer_id": "11349", "aliases": ["11349"], "names": [],
+     "transaction_support": {"claimStatus": "SUPPORTED"}},
+    {"stedi_payer_id": "MOCKANMO", "name": "Anthem Blue Cross Blue Shield Missouri", "primary_payer_id": "241", "aliases": ["241"], "names": [],
+     "transaction_support": {"claimStatus": "SUPPORTED"}},
+    {"stedi_payer_id": "MOCKBCTX", "name": "Blue Cross Blue Shield of Texas", "primary_payer_id": "84980", "aliases": ["84980", "BCBSTX"], "names": [],
+     "transaction_support": {"claimStatus": "SUPPORTED"}},
 ]
 
 
 def mock_payer_search(query: str) -> list[dict[str, Any]]:
     q = "".join(ch for ch in (query or "").lower() if ch.isalnum())
     out = []
+    from claim_status_enrich import parse_payer_name
+
+    qtoks = set(parse_payer_name(query)[0])
     for p in MOCK_PAYERS:
         hay = [p["name"], p["primary_payer_id"], p["stedi_payer_id"], *p["aliases"], *p["names"]]
         if any(q and q in "".join(ch for ch in h.lower() if ch.isalnum()) for h in hay):
             out.append(p)
+        elif len(qtoks) >= 3 and len(qtoks & set(parse_payer_name(p["name"])[0])) >= 0.5 * len(qtoks) + 0.5:
+            out.append(p)  # like the real directory, a fuzzy name search can return several plans
     return out
 
 

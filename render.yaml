@@ -1,0 +1,23 @@
+# Render Blueprint for the Provider Status app (reference; the live service was created directly from this repo).
+# Sign-in: Google OIDC, drcred.com accounts only. Redirect URI to register in Google Cloud:
+#   https://<service>.onrender.com/auth/callback
+services:
+  - type: web
+    name: provider-status-api
+    runtime: docker
+    plan: free            # no persistent disk: claim batches (PHI) are ephemeral
+    region: oregon
+    branch: main
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: AUTH_REQUIRED
+        value: "1"
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: STEDI_API_KEY
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false

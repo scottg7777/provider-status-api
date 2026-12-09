@@ -384,3 +384,22 @@ called in mock mode. In live mode, the synthetic demo member IDs are refused so 
   badly faded/photocopied, or non-standard layouts (those usually fail the layout check and every field is flagged, or the page is skipped with a note). It reads service line 1's rendering NPI
   (24J), the first service line's DOS and the CPT codes of lines 1-6; a claim with several different DOS uses the first. Diagnosis codes, modifiers and units aren't sent to Stedi, so they aren't read.
   Always compare flagged cells with the form; a scan can still be misread with a high score, so confirm only after a glance at the key IDs.
+
+
+## Hosted deployment (Render) and Google sign-in
+
+Local use is unchanged: with `AUTH_REQUIRED` unset there is no login. For a hosted copy set `AUTH_REQUIRED=1`.
+Every route then needs a session except `/login`, `/auth/callback`, `/logout`, `/healthz`.
+
+| Variable | Purpose |
+|---|---|
+| `AUTH_REQUIRED=1` | turn the gate on (fails closed if Google credentials are missing: login-not-configured page, data routes return 503) |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google Cloud OAuth 2.0 web client |
+| `SESSION_SECRET` | random string that signs the session cookie (HttpOnly, SameSite=Lax, Secure, 12 h) |
+| `PUBLIC_BASE_URL` | optional; defaults to Render's `RENDER_EXTERNAL_URL`. Redirect URI = base + `/auth/callback` |
+| `ALLOWED_EMAILS` | optional comma list of extra verified addresses admitted besides drcred.com |
+| `STEDI_API_KEY` | Stedi key |
+
+A session is only issued when the Google id_token has `email_verified` true, an email ending in `@drcred.com` and `hd == drcred.com`
+(the `hd` request parameter is only a hint; the server enforces it). Claim batches (PHI) are stored under `claim_status_data/`
+(mode 700) on the container filesystem, which is ephemeral on Render without a disk.

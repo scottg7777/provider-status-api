@@ -122,6 +122,10 @@ from claim_status_api import router as claim_status_router  # noqa: E402
 
 app.include_router(claim_status_router)
 
+import auth as _auth  # noqa: E402
+
+_auth.install(app)  # Google sign-in gate; no-op unless AUTH_REQUIRED=1 (SessionMiddleware must be added last)
+
 
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:

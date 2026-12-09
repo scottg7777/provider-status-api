@@ -521,3 +521,6 @@ tr:hover td { background: #f8fbfb; }
 .cs-confirm.is-on { border-color: #3f9b5f; color: #2a7a46; }
 .cs-x { border: 0; background: none; color: #999; cursor: pointer; font-size: 0.8rem; padding: 2px 0; }
 .cs-x:hover { color: #d33a3a; }
+
+.auth-user { font-size: 0.85rem; color: inherit; opacity: 0.9; white-space: nowrap; }
+.auth-user a { color: inherit; text-decoration: underline; }

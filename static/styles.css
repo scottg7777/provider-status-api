@@ -525,3 +525,20 @@ tr:hover td { background: #f8fbfb; }
 .auth-user { font-size: 0.85rem; color: inherit; opacity: 0.9; white-space: nowrap; }
 .auth-user a { color: inherit; text-decoration: underline; }
 .cs-alts { margin-top: 2px; color: #425a66; } .cs-alts select { font-size: 0.78rem; max-width: 260px; }
+
+.cs-actionlist .cs-act-row { cursor: pointer; }
+.cs-actionlist .cs-act-row:hover { background: var(--teal-soft); }
+.cs-actions-table td { vertical-align: top; }
+.cs-plan { padding: 6px 0 12px; border-bottom: 1px solid #e3e8ec; margin-bottom: 10px; }
+.cs-plan h4 { margin: 8px 0 6px; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.cs-plan h4:first-child { font-size: 0.95rem; text-transform: none; letter-spacing: 0; color: inherit; }
+.cs-plan ul.cs-auto { list-style: none; padding-left: 0; margin: 0 0 8px; }
+.cs-plan ul.cs-auto li { margin-bottom: 6px; }
+.cs-plan ol.cs-steps { margin: 0 0 8px; padding-left: 20px; }
+.cs-plan ol.cs-steps li { margin-bottom: 5px; }
+.cs-bad { color: var(--bad); font-weight: 600; }
+
+.cs-detail td > .cs-plan, .cs-detail td > .cs-detail-grid { max-width: min(1040px, 90vw); position: sticky; left: 12px; }
+.cs-plan table.cs-lines { width: 100%; table-layout: auto; }
+.cs-plan table.cs-lines th, .cs-plan table.cs-lines td { text-align: left; }
+

@@ -10,6 +10,16 @@ import io
 from typing import Any
 
 COLUMNS: list[tuple[str, str]] = [
+    ("priority_rank", "Priority #"),
+    ("priority_label", "Priority"),
+    ("due_by", "Due By"),
+    ("days_left", "Days Left"),
+    ("at_risk", "$ At Risk"),
+    ("action_headline", "What To Do"),
+    ("action_where", "Who / Where"),
+    ("auto_done", "Done For You (automatic)"),
+    ("steps_text", "Steps"),
+    ("corrections_text", "Corrections (masked)"),
     ("row", "Row"),
     ("problem", "Problem"),
     ("bucket_label", "Bucket"),
@@ -41,10 +51,32 @@ COLUMNS: list[tuple[str, str]] = [
 ]
 
 
+def _steps(r: dict[str, Any]) -> str:
+    return "\n".join(f"{i}. {t}" for i, t in enumerate(r.get("steps") or [], start=1))
+
+
+def _auto(r: dict[str, Any]) -> str:
+    return " | ".join(f"{a.get('title')}: {a.get('status').upper()} - {a.get('summary')}" for a in r.get("auto_actions") or [])
+
+
 def flat(r: dict[str, Any]) -> dict[str, Any]:
+    pr = r.get("priority") or {}
+    na = r.get("next_action") or {}
     plain = " / ".join(x for x in (r.get("category_description"), r.get("status_description")) if x)
+    from claim_status_actions import mask_for_export
+
     return {
         **r,
+        "priority_rank": pr.get("rank"),
+        "priority_label": pr.get("label"),
+        "due_by": pr.get("due_by"),
+        "days_left": pr.get("days_left"),
+        "at_risk": pr.get("at_risk"),
+        "action_headline": na.get("headline"),
+        "action_where": " / ".join(x for x in (na.get("who"), na.get("where")) if x),
+        "auto_done": _auto(r),
+        "steps_text": _steps(r),
+        "corrections_text": " | ".join(mask_for_export(r)),
         "problem": "YES" if r.get("problem") else "",
         "plain_status": plain,
         "billed_out": r.get("billed") if r.get("billed") is not None else r.get("billed_input"),
@@ -101,14 +133,36 @@ def to_xlsx(batch: dict[str, Any]) -> bytes:
         for r in rows:
             f = flat(r)
             s.append(["" if f.get(k) is None else f.get(k) for k, _ in COLUMNS])
-        widths = {"Root Cause": 60, "Recommended Action": 60, "Other Steps": 60, "Status (plain English)": 50, "Payer": 24}
+        widths = {"Root Cause": 60, "Recommended Action": 60, "Other Steps": 60, "Status (plain English)": 50, "Payer": 24, "What To Do": 50,
+                  "Who / Where": 40, "Done For You (automatic)": 60, "Steps": 90, "Corrections (masked)": 50}
+        wrap_headers = {"Root Cause", "Recommended Action", "Other Steps", "Status (plain English)", "What To Do", "Who / Where",
+                        "Done For You (automatic)", "Steps", "Corrections (masked)"}
         for idx, (_, h) in enumerate(COLUMNS, start=1):
             s.column_dimensions[s.cell(row=1, column=idx).column_letter].width = widths.get(h, max(10, len(h) + 2))
         for row in s.iter_rows(min_row=2):
             for c in row:
-                c.alignment = Alignment(vertical="top", wrap_text=c.column_letter in {"O", "X", "Y", "Z"})
-        s.freeze_panes = "B2"
+                c.alignment = Alignment(vertical="top", wrap_text=s.cell(row=1, column=c.column).value in wrap_headers)
+        s.freeze_panes = "C2"
         s.auto_filter.ref = s.dimensions
+
+    from claim_status_actions import action_list
+
+    al = wb.create_sheet("Action list", 1)
+    al_head = ["#", "Priority", "Claim (patient / account #)", "Payer", "What to do", "Who / where", "Due by", "Days left", "$ at risk", "Why", "Done for you"]
+    al.append(al_head)
+    for c in al[1]:
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = head_fill
+    for a in action_list(results):
+        al.append([a["rank"], a["label"], f"{a.get('patient') or ''} {a.get('patient_account_number') or ''} (row {a['row']})".strip(), a.get("payer"), a.get("action"),
+                   a.get("who") + " / " + a.get("where") if a.get("who") and a.get("where") else a.get("where") or a.get("who"),
+                   a.get("due_by"), a.get("days_left"), a.get("at_risk"), a.get("why"), "; ".join(a.get("auto_done") or [])])
+    for col, w in zip("ABCDEFGHIJK", (5, 14, 28, 24, 55, 45, 12, 10, 12, 40, 40)):
+        al.column_dimensions[col].width = w
+    for row in al.iter_rows(min_row=2):
+        for c in row:
+            c.alignment = Alignment(vertical="top", wrap_text=True)
+    al.freeze_panes = "A2"
 
     sheet("Problems", [r for r in results if r.get("problem")])
     sheet("All claims", results)

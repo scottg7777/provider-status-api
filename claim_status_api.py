@@ -14,6 +14,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 import claim_status as cs
+import claim_status_actions as cs_actions
 import claim_status_export as cs_export
 import claim_status_input as cs_input
 import claim_status_store as store
@@ -266,14 +267,16 @@ async def batches() -> dict[str, Any]:
 async def get_batch(batch_id: str) -> dict[str, Any]:
     b = _load(batch_id)
     view = store.public_view(b)
-    view["results"] = [r for r in view["results"] if r]
+    ordered = cs_actions.rank_results([r for r in view["results"] if r])  # most urgent first
+    view["results"] = ordered
+    view["action_list"] = cs_actions.action_list(ordered)
     return view
 
 
 @router.get("/batch/{batch_id}/export")
 async def export(batch_id: str, format: str = Query("xlsx", pattern="^(csv|xlsx)$"), problems_only: bool = False) -> Response:
     b = _load(batch_id)
-    results = [r for r in b.get("results") or [] if r]
+    results = cs_actions.rank_results([r for r in b.get("results") or [] if r])
     if problems_only:
         results = [r for r in results if r.get("problem")]
     fname = f"claim-status-{batch_id}"

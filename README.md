@@ -351,6 +351,35 @@ A test checks that every code in `rules.json` exists in the official lists.
 - Raw 277 responses and X12 are never stored. Payer error text is scrubbed of the row's member ID, names and DOBs.
 - Logs contain only the batch ID, row number, payer ID, attempt number and status codes.
 
+### Prioritized action list and automatic actions
+
+Every checked claim gets a **priority**, a **next action** with numbered steps, and (where a data source can do the work) the
+recommended action is **performed for you**. Results come back **most urgent first**, and the Claim Status tab shows an **Action list**
+(one line per claim: priority, what to do, who/where, due-by date, dollars at risk) above the detailed table. "Problems only"
+filters both. CSV/XLSX exports are sorted the same way, include priority / due-by / $ at risk / what to do / who-where / done-for-you /
+numbered steps columns, and the XLSX adds an **Action list** sheet.
+
+| Root cause | Done automatically | Manual steps it gives you |
+| --- | --- | --- |
+| Subscriber / relationship / name / DOB / member-ID mismatch, or claim not found | A Stedi **270/271 eligibility check** with the claim's own data (the payer's subscriber from the 277 + the patient as dependent). Shows what the payer has on file and the corrected values (CMS-1500 box, 837P loop) | Which boxes to change, replacement claim (frequency 7, original ref = payer claim #) vs new claim, deadline, what to ask Provider Services about a payment already made |
+| See remittance, partial, underpaid, denied, $0 | The **835 ERA** from Stedi (poll transactions, then match on check/EFT #, payer claim # or account #): billed vs paid, contractual (CO) vs patient responsibility (PR), CARC/RARC codes and what each means | Post the ERA, bill the patient, fix-and-resubmit vs appeal per CARC, dispute an underpayment, where to find the ERA if Stedi doesn't have it |
+| Not found / rejected | **NPPES** check of the billing NPI | Read the 277CA, resubmit as a new claim (frequency 1), who to call |
+| Payer not identified | Stedi **payer list** search (candidates are listed) | Pick the payer ID and re-run |
+
+Priority order: **P1** denials and rejections, and anything within 30 days of (or past) its timely-filing / appeal deadline;
+**P2** claims that need a data fix or follow-up before they can pay; **P3** underpaid / partially paid / on-hold; **P4** pending or patient balance
+only; **P5** paid in full. Inside a tier: soonest due-by first, then most dollars at risk. Dollars at risk = billed - paid - contractual
+write-off - patient responsibility (from the ERA when found; otherwise billed - paid as an upper bound); for a data fix on a paid claim it is
+the payment that could be recouped.
+
+Deadlines are **assumed** (365 days from the date of service for timely filing, 180 days from the remit for appeals) because they differ by
+contract. Override with `CLAIM_STATUS_TIMELY_FILING_DAYS` and `CLAIM_STATUS_APPEAL_DAYS`. If an automatic action fails (for example a rejected API key) the
+claim says so plainly, still lists the manual steps, and is picked up by **Re-run unresolved**. Switches: `CLAIM_STATUS_AUTO_ELIGIBILITY=0`, `CLAIM_STATUS_AUTO_ERA=0`.
+
+PHI: eligibility is sent only with the claim's own fields, never in mock mode against the real API, and nothing is logged. Stored results keep names, DOBs and
+member IDs masked; the one exception is the **Corrections** table (the corrected subscriber / member ID / relationship the biller must key in), which
+lives only in the owner-only batch file and the signed-in view. Exports mask it. Eligibility checks and ERA retrieval are Stedi transactions, so they count toward Stedi usage.
+
 ### Scanned claim forms (OCR)
 
 Upload CMS-1500 (02/12) forms as PDF (one claim per page, any number of pages), PNG, JPG, TIFF, BMP or WebP.

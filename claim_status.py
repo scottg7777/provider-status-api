@@ -24,6 +24,7 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
+import claim_status_actions as cs_actions
 from clients import stedi as stedi_client
 
 log = logging.getLogger("claim_status")
@@ -714,8 +715,25 @@ async def _call_with_backoff(client: httpx.AsyncClient, body: dict[str, Any], *,
 
 async def check_claim(client: httpx.AsyncClient, row: dict[str, Any], resolver: PayerResolver, *,
                       mock: bool = False, batch_id: str = "-", today: date | None = None,
-                      sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> dict[str, Any]:
-    """Check one validated row ({row, data, errors}). Returns a masked result dict."""
+                      sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+                      actions: "cs_actions.ActionContext | None" = None) -> dict[str, Any]:
+    """Check one validated row ({row, data, errors}). Returns a masked result dict plus the action plan and priority.
+
+    When "actions" is given, the recommended actions that a data source can perform (eligibility, 835 ERA, NPPES)
+    are run for this claim; without it only the manual steps and the priority are computed."""
+    today = today or date.today()
+    res = await _check_claim(client, row, resolver, mock=mock, batch_id=batch_id, today=today, sleep=sleep)
+    resp = res.pop("_resp", None)
+    try:
+        await cs_actions.decorate(client, res, row, today=today, ctx=actions, resp=resp)
+    except Exception as exc:  # the status result is the product; the plan is a bonus and must never break it
+        log.warning("claim_status batch=%s row=%s plan_failed=%s", batch_id, row.get("row"), exc.__class__.__name__)
+    return res
+
+
+async def _check_claim(client: httpx.AsyncClient, row: dict[str, Any], resolver: PayerResolver, *,
+                       mock: bool = False, batch_id: str = "-", today: date | None = None,
+                       sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> dict[str, Any]:
     today = today or date.today()
     data = row["data"]
     base = _base_result(row)
@@ -795,7 +813,10 @@ async def check_claim(client: httpx.AsyncClient, row: dict[str, Any], resolver: 
         base["warnings"] = parsed["warnings"]
     if parsed and parsed.get("stedi_id"):
         base["stedi_check_id"] = parsed["stedi_id"]
-    return {**base, **analysis}
+    out = {**base, **analysis}
+    if parsed and (parsed.get("_subscriber") or parsed.get("_dependent")):
+        out["_resp"] = {"subscriber": parsed.get("_subscriber") or {}, "dependent": parsed.get("_dependent") or {}}  # transient; popped by check_claim
+    return out
 
 
 def _base_result(row: dict[str, Any]) -> dict[str, Any]:
@@ -864,22 +885,32 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
         tot["paid"] += paid
         tot["open"] += open_amt
     rnd = lambda d: {k: (round(v, 2) if isinstance(v, float) else v) for k, v in d.items()}
+    tiers: dict[int, dict[str, Any]] = {}
+    for r in results:
+        pr = r.get("priority")
+        if pr:
+            t = tiers.setdefault(pr["tier"], {"tier": pr["tier"], "label": pr["label"], "count": 0, "at_risk": 0.0, "overdue": 0})
+            t["count"] += 1
+            t["at_risk"] = round(t["at_risk"] + (pr.get("at_risk") or 0.0), 2)
+            t["overdue"] += 1 if pr.get("overdue") else 0
     buckets = [{"bucket": k, "label": BUCKETS.get(k, {}).get("label", k), **rnd(v)}
                for k, v in sorted(by_bucket.items(), key=lambda kv: BUCKETS.get(kv[0], {}).get("order", 99))]
-    return {"totals": rnd(tot), "buckets": buckets, "payers": [{"payer": k, **rnd(v)} for k, v in sorted(by_payer.items())]}
+    return {"totals": rnd(tot), "priorities": [tiers[k] for k in sorted(tiers)], "buckets": buckets, "payers": [{"payer": k, **rnd(v)} for k, v in sorted(by_payer.items())]}
 
 
 def is_unresolved(result: dict[str, Any]) -> bool:
-    return result.get("bucket") not in {"paid", "finalized"} or bool(result.get("problem"))
+    return result.get("bucket") not in {"paid", "finalized"} or bool(result.get("problem")) or cs_actions.auto_failed(result)
 
 
 async def run_rows(client: httpx.AsyncClient, rows: list[dict[str, Any]], *, mock: bool = False, batch_id: str = "-",
                    concurrency: int = 3, on_result: Callable[[dict[str, Any]], Awaitable[None] | None] | None = None,
-                   sleep: Callable[[float], Awaitable[None]] = asyncio.sleep, today: date | None = None) -> list[dict[str, Any]]:
+                   sleep: Callable[[float], Awaitable[None]] = asyncio.sleep, today: date | None = None,
+                   auto_actions: bool = True) -> list[dict[str, Any]]:
     """Check many rows with a concurrency limit. Auth failures stop the remaining rows."""
     if not mock and not stedi_client.is_configured():
         raise RuntimeError(stedi_client.NOT_CONFIGURED_MESSAGE)
     resolver = PayerResolver(client, mock=mock)
+    actions = cs_actions.ActionContext(mock=mock) if auto_actions else None
     sem = asyncio.Semaphore(max(1, concurrency))
     auth_failed = asyncio.Event()
 
@@ -890,7 +921,7 @@ async def run_rows(client: httpx.AsyncClient, rows: list[dict[str, Any]], *, moc
                                                       "Stedi rejected the API key.", "Fix STEDI_API_KEY and re-run.", ["Fix STEDI_API_KEY and re-run."])}
             else:
                 try:
-                    res = await check_claim(client, row, resolver, mock=mock, batch_id=batch_id, sleep=sleep, today=today)
+                    res = await check_claim(client, row, resolver, mock=mock, batch_id=batch_id, sleep=sleep, today=today, actions=actions)
                 except PermissionError:
                     auth_failed.set()
                     res = {**_base_result(row), **_result("error", [{"code": "API_ERROR", "detail": "Stedi authentication failed"}],
@@ -899,6 +930,11 @@ async def run_rows(client: httpx.AsyncClient, rows: list[dict[str, Any]], *, moc
                     log.warning("claim_status batch=%s row=%s unexpected=%s", batch_id, row.get("row"), exc.__class__.__name__)
                     res = {**_base_result(row), **_result("error", [{"code": "API_ERROR", "detail": exc.__class__.__name__}],
                                                           "Unexpected error while checking this claim.", "Re-run unresolved.", ["Re-run unresolved."])}
+            if "priority" not in res:  # the fallback error results above skip check_claim
+                try:
+                    await cs_actions.decorate(client, res, row, today=today or date.today(), ctx=None)
+                except Exception:
+                    pass
             if on_result:
                 maybe = on_result(res)
                 if asyncio.iscoroutine(maybe):

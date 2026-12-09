@@ -259,6 +259,60 @@
     }
   }
 
+
+  const TIER_KIND = { 1: "bad", 2: "warn", 3: "info", 4: "muted", 5: "good" };
+  const prioBadge = (p) => (p ? badge("#" + p.rank + " · " + p.label, TIER_KIND[p.tier]) : "");
+  const dueCell = (p) => {
+    if (!p || !p.due_by) return "—";
+    const left = p.days_left;
+    const txt = left < 0 ? "OVERDUE " + -left + " d" : left === 0 ? "today" : left + " d left";
+    return `<span class="nowrap">${esc(p.due_by)}</span><div class="small ${left < 0 ? "cs-bad" : "muted"}">${esc(txt)}</div>`;
+  };
+  const statusKind = { done: "good", failed: "bad", none: "warn", skipped: "muted" };
+
+  function actionListCard(rows) {
+    const keep = new Set(rows.map((r) => r.row));
+    const items = (st.batch.action_list || []).filter((a) => keep.has(a.row));
+    const total = items.reduce((n, a) => n + (a.at_risk || 0), 0);
+    const overdue = items.filter((a) => a.overdue).length;
+    const lines = items.map((a) => `<tr class="cs-act-row" data-goto="${a.row}">
+      <td class="nowrap">${badge("#" + a.rank + " · " + a.label, TIER_KIND[a.tier])}</td>
+      <td>Row ${a.row} · ${esc(a.patient || "")}<div class="muted small">${esc(a.patient_account_number || "")} ${esc(a.payer || "")}</div></td>
+      <td><strong>${esc(a.action || "")}</strong><div class="muted small">${esc(a.why || "")}</div>${(a.auto_done || []).map((t) => badge("Done: " + t, "good")).join(" ")}</td>
+      <td class="small">${esc([a.who, a.where].filter(Boolean).join(" — "))}</td>
+      <td>${dueCell(a)}</td>
+      <td class="num">${money(a.at_risk)}</td>
+    </tr>`).join("");
+    const none = "<p class=\"muted\">Nothing needs action with the current filters.</p>";
+    return `<div class="card cs-actionlist">
+      <div class="card-head"><div><h2>Action list <span class="muted small">most urgent first</span></h2>
+        <p class="muted">${items.length} claim(s) need action · ${money(total)} at risk${overdue ? " · " + overdue + " past deadline" : ""}. Click a line for the numbered steps.</p></div></div>
+      ${items.length ? `<div class="table-wrap"><table class="cs-table cs-actions-table"><thead><tr><th>Priority</th><th>Claim</th><th>What to do</th><th>Who / where</th><th>Due by</th><th class="num">$ at risk</th></tr></thead><tbody>${lines}</tbody></table></div>` : none}
+    </div>`;
+  }
+
+  function planBlocks(r) {
+    const autoLabel = { done: "Done for you", failed: "Failed", none: "Not found", skipped: "Skipped" };
+    const auto = (r.auto_actions || []).map((a) => `<li>${badge(autoLabel[a.status] || a.status, statusKind[a.status])} <strong>${esc(a.title)}</strong><div class="small">${esc(a.summary)}</div></li>`).join("");
+    const steps = (r.steps || []).map((t) => `<li>${esc(t)}</li>`).join("");
+    const corrRows = (r.corrections || []).map((c) => `<tr><td>${esc(c.box)}<div class="muted small">837P ${esc(c.loop)}</div></td><td>${esc(c.field)}</td><td>${esc(c.claim || "—")}</td><td><strong>${esc(c.payer)}</strong></td></tr>`).join("");
+    const corr = corrRows ? `<h4>Corrections to key in (from ${esc(r.corrections[0].source)})</h4><table class="cs-lines"><thead><tr><th>Where</th><th>Field</th><th>On the claim</th><th>Payer has</th></tr></thead><tbody>${corrRows}</tbody></table>` : "";
+    let era = "";
+    if (r.era) {
+      const eraLines = (r.era.lines || []).map((l) => `<tr><td>${esc(l.procedure || "")}</td><td class="num">${money(l.charged)}</td><td class="num">${money(l.paid)}</td><td>${esc((l.codes || []).join(", "))}</td><td>${esc((l.remarks || []).join(", "))}</td></tr>`).join("");
+      era = `<h4>Remittance (835 ERA)</h4><ul>${(r.era.explanation || []).map((t) => `<li>${esc(t)}</li>`).join("")}</ul>${eraLines ? `<table class="cs-lines"><thead><tr><th>CPT</th><th class="num">Billed</th><th class="num">Paid</th><th>Adjustments</th><th>RARC</th></tr></thead><tbody>${eraLines}</tbody></table>` : ""}`;
+    }
+    const p = r.priority || {};
+    const na = r.next_action || {};
+    return `<div class="cs-plan">
+      <h4>${prioBadge(p)} ${esc(na.headline || "")}</h4>
+      <p class="small muted">${esc([na.who, na.where].filter(Boolean).join(" — "))}${p.due_by ? " · due " + esc(p.due_by) + " (" + esc(p.due_basis || "") + ")" : ""}${p.at_risk ? " · " + money(p.at_risk) + " at risk (" + esc(p.at_risk_note || "") + ")" : ""}</p>
+      ${auto ? `<h4>What the app already did</h4><ul class="cs-auto">${auto}</ul>` : ""}
+      <h4>Do this</h4><ol class="cs-steps">${steps || "<li>Nothing to do.</li>"}</ol>
+      ${corr}${era}
+    </div>`;
+  }
+
   function filtered() {
     const f = st.filters;
     const q = f.q.trim().toLowerCase();
@@ -305,6 +359,7 @@
         </div>
         <div class="table-wrap"><table class="cs-buckets"><thead><tr><th>Bucket</th><th class="num">Claims</th><th class="num">Problems</th><th class="num">Billed</th><th class="num">Paid</th><th class="num">Open</th></tr></thead><tbody>${bucketRows}</tbody></table></div></div>
       </div>
+      ${actionListCard(rows)}
       <div class="card">
         <div class="filter-bar cs-filters">
           <label class="cs-check"><input type="checkbox" id="cs-f-problems" ${st.filters.problems ? "checked" : ""}> Problems only</label>
@@ -315,7 +370,7 @@
           <span class="muted">${rows.length} of ${results.length}</span>
         </div>
         <div class="table-wrap"><table class="cs-table">
-          <thead><tr><th>#</th><th></th><th>Payer</th><th>Patient</th><th>DOS</th><th>Acct #</th><th>Status</th><th>Effective</th><th class="num">Billed</th><th class="num">Paid</th><th>Paid date</th><th>Check/EFT #</th><th>Payer claim #</th><th>Root cause</th><th>Recommended action</th><th>Matched on</th></tr></thead>
+          <thead><tr><th>Priority</th><th></th><th>Payer</th><th>Patient</th><th>DOS</th><th>Acct #</th><th>Status</th><th>Effective</th><th class="num">Billed</th><th class="num">Paid</th><th>Paid date</th><th>Check/EFT #</th><th>Payer claim #</th><th>Root cause</th><th>Recommended action</th><th>Matched on</th></tr></thead>
           <tbody>${body}</tbody>
         </table></div>
       </div>`;
@@ -328,8 +383,8 @@
     const code = [r.category, r.status_code].filter(Boolean).join(" / ");
     const open = st.open.has(r.row);
     const flags = (r.flags || []).map((f) => `<span class="cs-flag" title="${esc(f.detail)}">${esc(f.code.replace(/_/g, " ").toLowerCase())}</span>`).join("");
-    const main = `<tr class="cs-row ${r.problem ? "is-problem" : ""}" data-row="${r.row}">
-      <td>${r.row}</td>
+    const main = `<tr class="cs-row ${r.problem ? "is-problem" : ""}" data-row="${r.row}" id="cs-r-${r.row}">
+      <td>${prioBadge(r.priority)}<div class="muted small">row ${r.row}</div>${r.priority && r.priority.due_by ? "<div class=\"small\">due " + esc(r.priority.due_by) + "</div>" : ""}</td>
       <td>${r.problem ? badge("Problem", "bad") : badge("OK", "good")}<div>${badge(r.bucket_label || r.bucket, BUCKET_KIND[r.bucket])}</div></td>
       <td>${esc(r.payer_name || r.payer_id || "—")}<div class="muted small">${esc(r.payer_id || "")}</div></td>
       <td>${esc(r.patient_initials)} <span class="muted small">${esc(r.member_masked)}</span><div class="muted small">${esc(r.relationship || "")}</div></td>
@@ -359,8 +414,8 @@
     }).join("");
     const others = (r.other_claims || []).map((c) => `<li>${esc(c.payer_claim_number || "?")}: ${esc([c.category, c.status_code].filter(Boolean).join("/"))} ${esc(c.status_description || "")} – billed ${money(c.billed)}, paid ${money(c.paid)}</li>`).join("");
     const errs = (r.payer_errors || []).map((e) => `<li>${esc(e.code)} ${esc(e.value || e.description || "")} ${e.followup_action ? "– " + esc(e.followup_action) : ""}</li>`).join("");
-    return `<tr class="cs-detail"><td></td><td colspan="15"><div class="cs-detail-grid">
-      <div><h4>Next steps</h4><ol>${actions || "<li>None</li>"}</ol></div>
+    return `<tr class="cs-detail"><td></td><td colspan="15">${planBlocks(r)}<div class="cs-detail-grid">
+      <div><h4>Rule-based notes</h4><ol>${actions || "<li>None</li>"}</ol></div>
       <div><h4>Flags</h4><ul>${flags || "<li>None</li>"}</ul><h4>Search attempts</h4><ul>${attempts || "<li>Not sent</li>"}</ul>${errs ? "<h4>Payer errors</h4><ul>" + errs + "</ul>" : ""}</div>
       <div>${lines ? `<h4>Service lines</h4><table class="cs-lines"><thead><tr><th>CPT</th><th class="num">Billed</th><th class="num">Paid</th><th>Status</th><th></th></tr></thead><tbody>${lines}</tbody></table>` : ""}${others ? "<h4>Other matching claims</h4><ul>" + others + "</ul>" : ""}
       ${r.check_issue_date ? `<p class="small">Check/EFT date: ${esc(r.check_issue_date)}</p>` : ""}${r.stedi_check_id ? `<p class="small muted">Stedi check ID: ${esc(r.stedi_check_id)}</p>` : ""}</div>
@@ -375,6 +430,13 @@
     $("cs-f-cat").addEventListener("change", (e) => { f.category = e.target.value; renderBatch(); });
     $("cs-f-q").addEventListener("change", (e) => { f.q = e.target.value; renderBatch(); });
     document.querySelectorAll(".cs-bucket-row").forEach((tr) => tr.addEventListener("click", () => { f.bucket = f.bucket === tr.dataset.bucket ? "" : tr.dataset.bucket; renderBatch(); }));
+    document.querySelectorAll(".cs-act-row").forEach((tr) => tr.addEventListener("click", () => {
+      const n = Number(tr.dataset.goto);
+      st.open.add(n);
+      renderBatch();
+      const el = document.getElementById("cs-r-" + n);
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }));
     document.querySelectorAll(".cs-row").forEach((tr) => tr.addEventListener("click", () => {
       const n = Number(tr.dataset.row);
       if (st.open.has(n)) st.open.delete(n); else st.open.add(n);

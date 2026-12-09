@@ -10,6 +10,7 @@ AUTH_REQUIRED unset/0 (local dev) leaves the app unchanged.
 from __future__ import annotations
 
 import html
+import re
 import logging
 import os
 import time
@@ -28,6 +29,24 @@ PUBLIC_PATHS = frozenset({"/login", "/auth/callback", "/logout", "/healthz"})
 ISSUERS = frozenset({"https://accounts.google.com", "accounts.google.com"})
 
 router = APIRouter()
+
+
+_CODE_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
+
+
+def _oauth_error_detail(exc: Exception) -> str:
+    """OAuth error code + short description for logs. Never includes tokens, codes or secrets:
+    only a short code-like 'error' value and a description with anything token-like masked."""
+    code = getattr(exc, "error", None)
+    desc = getattr(exc, "description", None)
+    out = ""
+    if isinstance(code, str) and _CODE_RE.match(code):
+        out += f" error={code}"
+    if isinstance(desc, str) and desc.strip():
+        clean = re.sub(r"[A-Za-z0-9_\-./+=]{20,}", "[redacted]", desc.strip())
+        clean = " ".join(clean.split())[:200]
+        out += f" description={clean}"
+    return out
 
 
 # ---- configuration (read at request time so tests / env changes apply) -------------------------
@@ -185,7 +204,7 @@ async def auth_callback(request: Request):
     try:
         claims = await fetch_userinfo(request)
     except Exception as exc:  # state/nonce mismatch, bad code, bad signature, network
-        log.warning("oauth callback failed: %s", exc.__class__.__name__)
+        log.warning("oauth callback failed: %s%s", exc.__class__.__name__, _oauth_error_detail(exc))
         request.session.clear()
         return _page("Sign-in failed", '<h1>Sign-in failed</h1><p class="err">Google sign-in could not be completed. Please try again.</p><a class="btn" href="/login">Back to sign in</a>', 400)
     admitted, reason = evaluate_identity(claims)

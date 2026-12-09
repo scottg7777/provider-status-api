@@ -239,14 +239,15 @@
           </div>
           <div id="cs-drop" class="cs-drop">
             <label class="btn btn-primary file-btn">
-              Upload claims (CSV, XLSX or CMS-1500 PDF)
-              <input id="cs-file" type="file" accept=".csv,.xlsx,.xlsm,.pdf,text/csv" hidden>
+              Upload claims (CSV, XLSX, CMS-1500 PDF or scan)
+              <input id="cs-file" type="file" accept=".csv,.xlsx,.xlsm,.pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp,text/csv,application/pdf,image/*" multiple hidden>
             </label>
-            <span class="muted">or drop a file here</span>
+            <span class="muted">or drop one or more files here</span>
             <span class="cs-spacer"></span>
             <a class="btn btn-ghost btn-sm" href="/claim-status/template?format=xlsx">Template (XLSX)</a>
             <a class="btn btn-ghost btn-sm" href="/claim-status/template?format=csv">Template (CSV)</a>
             <button type="button" id="cs-demo" class="btn btn-ghost btn-sm" hidden>Load synthetic demo batch</button>
+            <button type="button" id="cs-demo-scan" class="btn btn-ghost btn-sm" hidden>Load synthetic scanned forms</button>
           </div>
           <div class="row-actions">
             <label class="field cs-name-field"><span>Batch name <em>(optional)</em></span><input id="cs-name" maxlength="120" placeholder="e.g. BCBS follow-up week of 12/7"></label>
@@ -267,6 +268,7 @@
           <div class="row-actions">
             <button type="button" id="cs-cancel" class="btn btn-ghost">Cancel</button>
             <button type="button" id="cs-revalidate" class="btn btn-ghost">Re-check edits</button>
+            <button type="button" id="cs-confirm-all" class="btn btn-ghost" hidden>Confirm all unflagged scanned rows</button>
             <button type="button" id="cs-submit" class="btn btn-primary">Check status</button>
           </div>
         </div>

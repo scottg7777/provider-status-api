@@ -61,7 +61,7 @@ def guard_rows(rows: list[dict[str, Any]], mock: bool) -> list[dict[str, Any]]:
 
 @router.get("/config")
 async def config() -> dict[str, Any]:
-    from claim_status_pdf import ocr_available
+    from claim_status_ocr import ocr_available
 
     return {"mock": mock_enabled(), "stedi_configured": stedi_client.is_configured(), "max_rows": cs_input.MAX_ROWS,
             "ocr_available": ocr_available(), "concurrency": concurrency(),
@@ -85,17 +85,77 @@ async def demo_csv() -> Response:
     return Response(make(), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="claim-status-demo.csv"'})
 
 
+@router.get("/demo-scan.pdf")
+async def demo_scan_pdf() -> Response:
+    if not mock_enabled():
+        raise HTTPException(status_code=404, detail="The synthetic scanned forms are only available in mock mode (CLAIM_STATUS_MOCK=1).")
+    from synthetic_cms1500 import make_demo_scan_pdf
+
+    return Response(make_demo_scan_pdf(), media_type="application/pdf", headers={"Content-Disposition": 'attachment; filename="demo-scanned-cms1500.pdf"'})
+
+
+_ocr_gate: asyncio.Semaphore | None = None
+
+
+def _norm_name(value: str | None) -> str:
+    return re.sub(r"[^a-z0-9]", "", (value or "").lower())
+
+
+async def resolve_ocr_payers(rows: list[dict[str, Any]], request: Request, mock: bool) -> None:
+    """Map each OCR'd payer name to a payer ID with the existing payer lookup. Anything but an exact name match is
+    flagged for the biller. Skipped when neither mock mode nor a Stedi key is available (no network calls)."""
+    todo = [r for r in rows if r.get("ocr") and r["data"].get("payer_name") and not r["data"].get("payer_id")]
+    if not todo or not (mock or stedi_client.is_configured()):
+        return
+    resolver = cs.PayerResolver(claim_client(request), mock=mock)
+    for r in todo:
+        info = r["ocr"]["fields"].setdefault("payer_id", {"confidence": 100, "flagged": False, "reason": ""})
+        try:
+            res = await resolver.resolve(r["data"]["payer_name"], "")
+        except Exception:
+            res = {"error": "lookup_failed"}
+        if res.get("error") == "ambiguous":
+            names = ", ".join(f"{c['name']} ({c['id']})" for c in (res.get("candidates") or [])[:4])
+            info.update(confidence=40, flagged=True, reason=f"Several payers match - choose one: {names}")
+        elif res.get("error"):
+            info.update(confidence=30, flagged=True, reason="Payer not found in the payer list - enter the payer ID from the insurance card")
+        elif res.get("payer_id"):
+            r["data"]["payer_id"] = str(res["payer_id"])
+            exact = _norm_name(res.get("name")) == _norm_name(r["data"]["payer_name"])
+            if exact:
+                info.update(confidence=95, flagged=False, reason="")
+            else:
+                info.update(confidence=70, flagged=True, reason=f"Matched by name to {res.get('name')} - confirm the payer")
+            if res.get("claim_status_support") == "NOT_SUPPORTED":
+                info.update(flagged=True, reason=(info["reason"] + " ").lstrip() + "This payer does not support claim status")
+        if info["flagged"] and "payer_id" not in r["ocr"]["flagged"]:
+            r["ocr"]["flagged"].append("payer_id")
+
+
 @router.post("/parse")
-async def parse(file: UploadFile = File(...)) -> dict[str, Any]:
-    data = await file.read(MAX_UPLOAD_BYTES + 1)
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="File is larger than 15 MB.")
+async def parse(request: Request, file: UploadFile | None = File(None), files: list[UploadFile] = File(default_factory=list)) -> dict[str, Any]:
+    global _ocr_gate
+    uploads = ([file] if file is not None else []) + list(files or [])
+    if not uploads:
+        raise HTTPException(status_code=400, detail="Choose at least one file.")
+    if len(uploads) > cs_input.MAX_FILES:
+        raise HTTPException(status_code=400, detail=f"Upload at most {cs_input.MAX_FILES} files at a time.")
+    blobs: list[tuple[str, bytes]] = []
+    for up in uploads:
+        data = await up.read(MAX_UPLOAD_BYTES + 1)
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail=f"{up.filename or 'A file'} is larger than 15 MB.")
+        blobs.append((up.filename or "", data))
+    if _ocr_gate is None:
+        _ocr_gate = asyncio.Semaphore(1)  # OCR is CPU heavy: one parse at a time
     try:
-        parsed = cs_input.parse_upload(file.filename or "", data)
+        async with _ocr_gate:
+            parsed = await asyncio.to_thread(cs_input.parse_uploads, blobs)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Couldn't read this file ({exc.__class__.__name__}).") from exc
+    await resolve_ocr_payers(parsed["rows"], request, mock_enabled())
     guard_rows(parsed["rows"], mock_enabled())
     parsed["valid_count"] = sum(1 for r in parsed["rows"] if not r["errors"])
     parsed["error_count"] = parsed["count"] - parsed["valid_count"]
@@ -152,7 +212,14 @@ async def create_batch(payload: BatchIn, request: Request) -> dict[str, Any]:
     mock = mock_enabled()
     if not mock and not stedi_client.is_configured():
         raise HTTPException(status_code=400, detail=stedi_client.NOT_CONFIGURED_MESSAGE)
+    unconfirmed = [r for r in payload.rows if isinstance(r.get("ocr"), dict) and r["ocr"].get("confirmed") is not True]
+    if unconfirmed:
+        raise HTTPException(status_code=400, detail=f"{len(unconfirmed)} claim(s) read from scans/PDFs haven't been confirmed. Check the highlighted fields and "
+                                                     "confirm each row before sending.")
     rows = guard_rows(cs_input.validate_rows(payload.rows), mock)
+    for r in rows:  # keep only non-sensitive provenance with the saved batch (no file names, no field text)
+        if r.get("ocr"):
+            r["ocr"] = {"confirmed": True, "extractor": r["ocr"]["extractor"], "page": r["ocr"]["page"]}
     batch = {
         "id": store.new_batch_id(),
         "name": (payload.name or "").strip() or f"Batch {datetime.now().strftime('%Y-%m-%d %H:%M')}",

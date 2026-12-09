@@ -18,6 +18,15 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
+**Reading scanned claim forms (OCR)** also needs two system tools (CSV/XLSX and text-layer PDFs work without them):
+
+| OS | Install |
+| --- | --- |
+| macOS | `brew install tesseract poppler` (`start-mac.command` offers to do this for you) |
+| Ubuntu/Debian | `sudo apt install tesseract-ocr poppler-utils` |
+| Windows | Tesseract (`winget install UB-Mannheim.TesseractOCR`) and [Poppler for Windows](https://github.com/oschwartz10612/poppler-windows), both on PATH |
+| Docker | already in the Dockerfile |
+
 To enable Stedi EDI enrollment lookups, export a key from the Stedi dashboard (Developer → API keys). The key is read **only** from the environment and is never written to logs or response bodies:
 
 ```bash
@@ -204,6 +213,9 @@ test_eligibility.py Eligibility readiness unit tests (mocked Stedi, PHI-not-logg
 eligibility.py      Eligibility readiness request building + 271 classification
 name_search.py      Friendly NPPES name search, ranking, affiliated providers
 readiness.py        Readiness-to-bill report and verdict logic
+claim_status*.py    Batch claim status (276/277), root cause rules, upload parsing, storage
+claim_status_ocr.py CMS-1500 text-layer/OCR reader (zone OCR, validation, confidence)
+synthetic_cms1500.py Fake CMS-1500 forms for tests and the mock-mode demo
 clients/cms_extra.py  CMS opt-out, Order & Referring, reassignment, revalidation
 clients/leie.py     HHS-OIG LEIE exclusion list (cached CSV)
 test_find_report.py Name search / sources / verdict tests (+ live NPPES checks)
@@ -255,7 +267,8 @@ next step**.
 1. Start the app as usual (`start-mac.command` / `start-windows.bat`, or
    `uvicorn app:app --host 127.0.0.1 --port 8080`) with `STEDI_API_KEY` set, then open the **Claim Status** tab.
 2. Download the template (**Template (XLSX)** or **Template (CSV)**), fill one row per claim, then upload it.
-   You can also upload a CMS-1500 PDF (best-effort; see limits below).
+   You can also upload **CMS-1500 (02/12) forms as PDFs or images** (see *Scanned claim forms* below), and you can
+   select or drop **several files at once** into one batch (PDF, PNG, JPG, TIFF, CSV, XLSX can be mixed).
 3. Review the parsed rows. Errors are shown per row and you can fix cells in place. Click **Check status**.
 4. Read the results: summary counts and dollars by bucket, filters (problems only, payer, bucket,
    category, search), and one row per claim. Click a row to see every next step, flags, search attempts,
@@ -338,6 +351,24 @@ A test checks that every code in `rules.json` exists in the official lists.
 - Raw 277 responses and X12 are never stored. Payer error text is scrubbed of the row's member ID, names and DOBs.
 - Logs contain only the batch ID, row number, payer ID, attempt number and status codes.
 
+### Scanned claim forms (OCR)
+
+Upload CMS-1500 (02/12) forms as PDF (one claim per page, any number of pages), PNG, JPG, TIFF, BMP or WebP.
+
+- **Text-layer PDFs** (printed from a portal) are read from the text layer. Image-only PDFs, scans and photos use Tesseract OCR.
+- The page is straightened (deskew), then registered to the form by finding about 30 printed label words (MEDICARE, RELATIONSHIP, TOTAL, ...)
+  and fitting a scale/offset. Each CMS-1500 box is then read from its own zone, so printed labels and rules don't pollute the values.
+  Values are read from red-dropout images, so the red form fades and the black print stays.
+- Fields read: payer name (mapped to a payer ID with the same payer lookup used for checks), insured ID (1a), patient (2, 3) and insured (4, 11a)
+  name/DOB/sex, relationship (6), billing NPI (33a), TIN (25), rendering NPI (24J), DOS from/to, CPT, charges (24F/28), account no. (26) and original ref. no. (22).
+- Every field is validated (NPI Luhn checksum, real dates, CPT pattern, dollar amounts, total = sum of lines) and gets a **confidence score**.
+  Low-confidence or failed fields are highlighted yellow (check) or red (very unsure) with the reason, and a payer name that is only a fuzzy match is flagged.
+- **Nothing read from a scan is ever sent automatically.** Each scanned row needs an explicit **Confirm** (editing a cell resets it, and
+  **Confirm all unflagged scanned rows** only confirms rows with no flagged fields). The server also rejects a batch that contains an unconfirmed scanned row.
+- Temporary page renders live in `claim_status_data/ocr_*` (mode 700) and are deleted as soon as each file is parsed. Extracted text is never logged.
+- Speed: roughly 2-5 seconds per page. Limits: 25 files per upload, 60 pages per file, 15 MB per file.
+- In mock mode **Load synthetic scanned forms** loads a 3-page fake scan (clean, bad NPI + fuzzy payer, skewed/noisy dependent claim) to try the flow.
+
 ### Mock mode (demos, screenshots, training)
 
 `CLAIM_STATUS_MOCK=1 uvicorn app:app --port 8091` routes claim status and payer search to a synthetic,
@@ -349,4 +380,7 @@ called in mock mode. In live mode, the synthetic demo member IDs are refused so 
 - The payer only returns claims it has **accepted** into adjudication. Rejected claims (check the 277CA) and test claims won't be found. New claims can take 3–10 days to appear.
 - Payers vary: some don't return service lines, amounts or check numbers. Some return `E1` for bad requests, and some don't support real-time claim status at all (494/667).
 - Paid and allowed amounts here aren't a remittance. Use the 835 ERA for CARC/RARC adjustment codes.
-- CMS-1500 PDF parsing is best-effort. It reads text-layer PDFs (pdftotext/pypdf) and image-only PDFs only when `tesseract` and `pdftoppm` are installed. Patient and subscriber names and DOBs usually have to be typed in the review grid.
+- Scanned-form reading targets the standard red CMS-1500 (02/12) layout. It does **not** read handwriting reliably, forms that are cut off, rotated more than a few degrees,
+  badly faded/photocopied, or non-standard layouts (those usually fail the layout check and every field is flagged, or the page is skipped with a note). It reads service line 1's rendering NPI
+  (24J), the first service line's DOS and the CPT codes of lines 1-6; a claim with several different DOS uses the first. Diagnosis codes, modifiers and units aren't sent to Stedi, so they aren't read.
+  Always compare flagged cells with the form; a scan can still be misread with a high score, so confirm only after a glance at the key IDs.

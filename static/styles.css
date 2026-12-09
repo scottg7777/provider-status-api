@@ -510,3 +510,14 @@ tr:hover td { background: #f8fbfb; }
 .cs-status-cell { min-width: 170px; max-width: 210px; }
 .cs-cause { min-width: 220px; max-width: 300px; }
 .cs-table td, .cs-table th { padding: 7px 8px; }
+
+/* OCR review: low-confidence cells are highlighted until the biller edits or confirms them */
+.cs-review-table input.cs-low { background: #fff6d6; border-color: #e0a100; box-shadow: 0 0 0 1px #e0a10066; }
+.cs-review-table input.cs-low-bad { background: #ffe3e3; border-color: #d33a3a; box-shadow: 0 0 0 1px #d33a3a66; }
+.cs-review-table input.cs-reviewed { background: #eaf7ee; border-color: #3f9b5f; }
+.cs-row-flag { background: #fffdf3; }
+.cs-ocrflag { color: #8a5a00; font-size: 0.78rem; }
+.cs-ocrcell { min-width: 120px; }
+.cs-confirm.is-on { border-color: #3f9b5f; color: #2a7a46; }
+.cs-x { border: 0; background: none; color: #999; cursor: pointer; font-size: 0.8rem; padding: 2px 0; }
+.cs-x:hover { color: #d33a3a; }

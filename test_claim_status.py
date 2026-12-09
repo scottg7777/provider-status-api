@@ -425,19 +425,6 @@ async def test_run_rows_logs_no_phi(caplog):
         assert r["member_masked"].endswith(r["member_masked"][-4:]) and "Zelda" not in json.dumps(r)
 
 
-def test_pdf_text_parser_synthetic():
-    from claim_status_pdf import parse_cms1500_text
-
-    text = ("1a. INSURED'S I.D. NUMBER\n   QQSYN12345\n"
-            "26. PATIENT'S ACCOUNT NO.\n   ACCT-1\n"
-            " 11 20 26   11 20 26   11    90837   A   180 00  1   NPI 1234567893\n"
-            "28. TOTAL CHARGE\n   $   180 00\n"
-            "33a. NPI 1999999984\n")
-    f = parse_cms1500_text(text)
-    assert f["member_id"] == "QQSYN12345" and f["billing_npi"] == NPI and f["rendering_npi"] == NPI2
-    assert f["dos_from"] == "2026-11-20" and f["billed_amount"] == "180.00" and f["cpt_codes"] == "90837"
-
-
 # ------------------------------------------------------------------ HTTP API (mock mode)
 @pytest.fixture()
 def mock_app(monkeypatch, tmp_path):

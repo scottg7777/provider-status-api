@@ -203,32 +203,102 @@ def parse_xlsx_bytes(data: bytes) -> tuple[list[dict[str, str]], list[str], list
     raise last_error or ValueError("The workbook has no sheets with claim rows.")
 
 
-def parse_upload(filename: str, data: bytes) -> dict[str, Any]:
-    """Parse an uploaded CSV/XLSX/PDF into normalized + validated rows."""
-    name = (filename or "").lower()
-    source = "csv"
-    needs_review = False
-    notes: list[str] = []
-    if name.endswith((".xlsx", ".xlsm")) or data[:2] == b"PK":
-        rows, mapped, unmapped = parse_xlsx_bytes(data)
-        source = "xlsx"
-    elif name.endswith(".pdf") or data[:5] == b"%PDF-":
-        from claim_status_pdf import parse_cms1500_pdf
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp")
+MAX_FILES = 25
 
-        pdf = parse_cms1500_pdf(data)
-        rows, mapped, unmapped = pdf["rows"], KEYS, []
-        source = "pdf"
-        needs_review = True
-        notes.extend(pdf.get("notes") or [])
-    else:
-        try:
-            text = data.decode("utf-8")
-        except UnicodeDecodeError:
-            text = data.decode("latin-1")
-        rows, mapped, unmapped = parse_csv_text(text)
-    validated = [validate_row(r, i + 1) for i, r in enumerate(rows)]
+
+def _is_pdf(name: str, data: bytes) -> bool:
+    return name.endswith(".pdf") or data[:5] == b"%PDF-"
+
+
+def _is_image(name: str, data: bytes) -> bool:
+    return name.endswith(IMAGE_EXTS) or data[:8] == b"\x89PNG\r\n\x1a\n" or data[:3] == b"\xff\xd8\xff" or data[:4] in (b"II*\x00", b"MM\x00*")
+
+
+def _ocr_row_meta(file_name: str, scan: dict[str, Any], page_row: dict[str, Any]) -> dict[str, Any]:
+    fields = page_row["fields"]
     return {
-        "source": source,
+        "file": file_name,
+        "page": page_row["page"],
+        "extractor": scan["extractor"],
+        "layout_ok": bool(page_row.get("layout_ok", True)),
+        "fields": fields,
+        "flagged": sorted(k for k, v in fields.items() if v.get("flagged")),
+        "confirmed": False,
+    }
+
+
+def parse_upload(filename: str, data: bytes) -> dict[str, Any]:
+    """Parse one uploaded CSV/XLSX/PDF/image into normalized + validated rows."""
+    return parse_uploads([(filename, data)])
+
+
+def parse_uploads(files: list[tuple[str, bytes]]) -> dict[str, Any]:
+    """Parse several uploads into ONE review batch. CSV/XLSX rows are trusted as typed; CMS-1500 PDFs and
+    images are read by text layer / OCR, every row carries per-field confidence and must be confirmed by a person."""
+    if not files:
+        raise ValueError("No file was uploaded.")
+    if len(files) > MAX_FILES:
+        raise ValueError(f"Upload at most {MAX_FILES} files at a time.")
+    notes: list[str] = []
+    all_rows: list[dict[str, Any]] = []
+    metas: list[dict[str, Any] | None] = []
+    sources: list[str] = []
+    mapped: list[str] = []
+    unmapped: list[str] = []
+    for filename, data in files:
+        name = (filename or "").lower()
+        label = (filename or "file").rsplit("/", 1)[-1]
+        if _is_pdf(name, data) or _is_image(name, data):
+            from claim_status_ocr import extract_document
+
+            try:
+                scan = extract_document(filename or "", data)
+            except ValueError as exc:
+                if len(files) == 1:
+                    raise
+                notes.append(f"{label}: {exc}")
+                continue
+            sources.append("ocr" if scan["extractor"] == "OCR" else "pdf")
+            notes.extend(scan["notes"])
+            for pr in scan["rows"]:
+                all_rows.append({k: pr["data"].get(k, "") for k in KEYS})
+                metas.append(_ocr_row_meta(label, scan, pr))
+            n = len(scan["rows"])
+            how = "OCR" if scan["extractor"] == "OCR" else "the PDF text layer"
+            notes.append(f"{label}: read {n} claim{'' if n == 1 else 's'} using {how}.")
+            mapped = KEYS
+            continue
+        if name.endswith((".xlsx", ".xlsm")) or data[:2] == b"PK":
+            rows, m, u = parse_xlsx_bytes(data)
+            sources.append("xlsx")
+        else:
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError:
+                text = data.decode("latin-1")
+            rows, m, u = parse_csv_text(text)
+            sources.append("csv")
+        mapped = m
+        unmapped = list(dict.fromkeys(unmapped + u))
+        all_rows.extend(rows)
+        metas.extend([None] * len(rows))
+    if not all_rows:
+        raise ValueError("No claims could be read from the uploaded file(s). " + " ".join(notes[:3]))
+    if len(all_rows) > MAX_ROWS:
+        raise ValueError(f"Batch is limited to {MAX_ROWS} claims.")
+    validated = []
+    for i, (r, meta) in enumerate(zip(all_rows, metas)):
+        v = validate_row(r, i + 1)
+        if meta is not None:
+            v["ocr"] = meta
+        validated.append(v)
+    needs_review = any(m is not None for m in metas)
+    if needs_review:
+        notes.append("Scanned/PDF claims are read automatically and can contain mistakes. Cells marked in yellow/red are low-confidence - check them against the "
+                     "form, then confirm each row before it can be sent.")
+    return {
+        "source": sources[0] if len(set(sources)) == 1 else "mixed",
         "needs_review": needs_review,
         "notes": notes,
         "mapped_columns": mapped,
@@ -237,6 +307,7 @@ def parse_upload(filename: str, data: bytes) -> dict[str, Any]:
         "count": len(validated),
         "valid_count": sum(1 for r in validated if not r["errors"]),
         "error_count": sum(1 for r in validated if r["errors"]),
+        "ocr_count": sum(1 for r in validated if r.get("ocr")),
     }
 
 
@@ -418,5 +489,14 @@ def validate_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for i, r in enumerate(rows):
         data = r.get("data") if isinstance(r, dict) and isinstance(r.get("data"), dict) else r
         number = r.get("row") if isinstance(r, dict) and isinstance(r.get("row"), int) else i + 1
-        out.append(validate_row(data or {}, number))
+        v = validate_row(data or {}, number)
+        ocr = r.get("ocr") if isinstance(r, dict) else None
+        if isinstance(ocr, dict):  # OCR provenance + confirmation travels with the row
+            v["ocr"] = {"file": str(ocr.get("file") or "")[:200], "page": int(ocr.get("page") or 1) if str(ocr.get("page") or "1").isdigit() else 1,
+                        "extractor": str(ocr.get("extractor") or "OCR")[:30], "layout_ok": bool(ocr.get("layout_ok", True)),
+                        "fields": ocr.get("fields") if isinstance(ocr.get("fields"), dict) else {},
+                        "flagged": [str(x) for x in (ocr.get("flagged") or []) if isinstance(x, str)][:40],
+                        "reviewed": [str(x) for x in (ocr.get("reviewed") or []) if isinstance(x, str)][:40],
+                        "confirmed": ocr.get("confirmed") is True}
+        out.append(v)
     return out

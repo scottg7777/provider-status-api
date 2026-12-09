@@ -44,27 +44,42 @@
     st.config = await api("/claim-status/config");
     $("cs-mock-banner").hidden = !st.config.mock;
     $("cs-demo").hidden = !st.config.mock;
+    $("cs-demo-scan").hidden = !st.config.mock || !st.config.ocr_available;
     $("cs-mode").innerHTML = st.config.mock
       ? badge("Mock mode – synthetic responses, Stedi is never called", "warn")
       : st.config.stedi_configured ? badge("Live – Stedi connected", "good") : badge("Stedi API key not set", "bad");
     $("cs-ocr-note").textContent = st.config.ocr_available
-      ? "PDF: CMS-1500 text or scanned (OCR) – review before submitting."
-      : "PDF: CMS-1500 with a text layer only (OCR not installed) – review before submitting.";
+      ? "CMS-1500 PDFs and scans/photos (PDF, PNG, JPG; several files at once) are read automatically – you confirm every claim before it is sent."
+      : "CMS-1500 PDFs with a text layer only – OCR for scans isn't installed (macOS: brew install tesseract poppler).";
   }
 
-  async function uploadFile(file) {
-    if (!file) return;
-    status("Reading " + file.name + "…");
+  async function uploadFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    const scans = files.some((f) => /\.(pdf|png|jpe?g|tiff?|bmp|webp)$/i.test(f.name));
+    status(scans ? `Reading ${files.length} file${files.length === 1 ? "" : "s"} (scans take a few seconds per page)…` : "Reading " + files[0].name + "…");
     const fd = new FormData();
-    fd.append("file", file);
+    files.forEach((f) => fd.append("files", f));
     try {
       const parsed = await api("/claim-status/parse", { method: "POST", body: fd });
-      if (!$("cs-name").value) $("cs-name").value = file.name.replace(/\.[^.]+$/, "");
+      if (!$("cs-name").value) $("cs-name").value = files.length === 1 ? files[0].name.replace(/\.[^.]+$/, "") : `${files.length} files`;
       showReview(parsed);
-      status(`${parsed.count} claim(s) read – ${parsed.valid_count} ready, ${parsed.error_count} need fixes.` + (parsed.unmapped_columns && parsed.unmapped_columns.length ? ` Ignored columns: ${parsed.unmapped_columns.join(", ")}.` : ""), parsed.error_count ? "" : "is-ok");
+      const flagged = parsed.rows.filter((r) => r.ocr && unreviewed(r).length).length;
+      let msg = `${parsed.count} claim(s) read – ${parsed.valid_count} ready, ${parsed.error_count} need fixes.`;
+      if (parsed.ocr_count) msg += ` ${parsed.ocr_count} read from scans/PDFs: ${flagged} with fields to check. Confirm each row before sending.`;
+      if (parsed.unmapped_columns && parsed.unmapped_columns.length) msg += ` Ignored columns: ${parsed.unmapped_columns.join(", ")}.`;
+      status(msg, parsed.error_count || flagged ? "" : "is-ok");
     } catch (e) {
       status(e.message, "is-error");
     }
+  }
+
+  async function loadDemoScan() {
+    const res = await fetch("/claim-status/demo-scan.pdf");
+    if (!res.ok) { status("The synthetic scanned forms are only available in mock mode.", "is-error"); return; }
+    const blob = await res.blob();
+    $("cs-name").value = "Synthetic scanned forms";
+    await uploadFiles([new File([blob], "demo-scanned-cms1500.pdf", { type: "application/pdf" })]);
   }
 
   async function loadDemo() {
@@ -72,7 +87,7 @@
     if (!res.ok) { status("Demo batch is only available in mock mode.", "is-error"); return; }
     const blob = await res.blob();
     $("cs-name").value = "Synthetic demo batch";
-    await uploadFile(new File([blob], "claim-status-demo.csv", { type: "text/csv" }));
+    await uploadFiles([new File([blob], "claim-status-demo.csv", { type: "text/csv" })]);
   }
 
   // ------------------------------------------------------------ review grid
@@ -82,27 +97,93 @@
     renderReview();
   }
 
+  const reviewedKeys = (r) => (r.ocr && r.ocr.reviewed) || [];
+  const unreviewed = (r) => (r.ocr ? (r.ocr.flagged || []).filter((k) => !reviewedKeys(r).includes(k)) : []);
+  const needsConfirm = (r) => !!(r.ocr && !r.ocr.confirmed);
+
+  function cellMeta(r, key) {
+    const f = r.ocr && r.ocr.fields && r.ocr.fields[key];
+    if (!f) return { cls: "", title: "" };
+    const reviewed = reviewedKeys(r).includes(key);
+    if (f.flagged && !reviewed) {
+      return { cls: f.confidence < 40 ? "cs-low cs-low-bad" : "cs-low", title: `Check this field (${f.confidence}% confidence)${f.reason ? ": " + f.reason : ""}` };
+    }
+    if (f.flagged && reviewed) return { cls: "cs-reviewed", title: "You edited this field" };
+    return { cls: "", title: `Read from the form (${f.confidence}% confidence)` };
+  }
+
   function renderReview() {
     const p = st.review;
     const onlyErrors = $("cs-review-errors").checked;
-    const rows = p.rows.filter((r) => !onlyErrors || r.errors.length);
+    const rows = p.rows.filter((r) => !onlyErrors || r.errors.length || unreviewed(r).length || needsConfirm(r));
     const notes = (p.notes || []).map((n) => `<div class="callout">${esc(n)}</div>`).join("");
+    const hasOcr = p.rows.some((r) => r.ocr);
     const head = REVIEW_COLS.map(([, label]) => `<th>${esc(label)}</th>`).join("");
     const body = rows.map((r) => {
       const idx = p.rows.indexOf(r);
-      const cells = REVIEW_COLS.map(([key, , w]) => `<td><input data-idx="${idx}" data-key="${key}" value="${esc(r.data[key])}" style="width:${w}px" autocomplete="off" spellcheck="false"></td>`).join("");
-      const msgs = r.errors.map((m) => `<div class="cs-err">${esc(m)}</div>`).join("") + (r.warnings || []).map((m) => `<div class="cs-warn">${esc(m)}</div>`).join("");
-      return `<tr class="${r.errors.length ? "cs-row-bad" : ""}"><td>${r.row}</td><td class="cs-msgs">${msgs || badge("Ready", "good")}</td>${cells}</tr>`;
+      const cells = REVIEW_COLS.map(([key, , w]) => {
+        const m = cellMeta(r, key);
+        return `<td><input class="${m.cls}" data-idx="${idx}" data-key="${key}" value="${esc(r.data[key])}" style="width:${w}px" autocomplete="off" spellcheck="false"${m.title ? ` title="${esc(m.title)}"` : ""}></td>`;
+      }).join("");
+      const flags = unreviewed(r);
+      const flagMsgs = flags.map((k) => {
+        const f = r.ocr.fields[k] || {};
+        const label = (REVIEW_COLS.find((c) => c[0] === k) || [k, k])[1];
+        return `<div class="cs-ocrflag">${esc(label)}: ${esc(f.reason || "low confidence")} (${f.confidence == null ? "?" : f.confidence}%)</div>`;
+      }).join("");
+      const msgs = r.errors.map((m) => `<div class="cs-err">${esc(m)}</div>`).join("") + (r.warnings || []).map((m) => `<div class="cs-warn">${esc(m)}</div>`).join("") + flagMsgs;
+      const ok = !r.errors.length && !flags.length && !needsConfirm(r);
+      let ocrCell = hasOcr ? "<td></td>" : "";
+      if (r.ocr) {
+        const where = r.ocr.file + (r.ocr.page > 1 || r.ocr.extractor === "OCR" ? " · p" + r.ocr.page : "");
+        const btn = r.ocr.confirmed
+          ? `<button type="button" class="btn btn-ghost btn-sm cs-confirm is-on" data-confirm="${idx}">✓ Confirmed</button>`
+          : `<button type="button" class="btn btn-primary btn-sm cs-confirm" data-confirm="${idx}">${flags.length ? `Confirm (${flags.length} flagged)` : "Confirm"}</button>`;
+        ocrCell = `<td class="cs-ocrcell"><div class="muted small">${esc(where)}</div>${btn}</td>`;
+      }
+      const cls = r.errors.length ? "cs-row-bad" : flags.length ? "cs-row-flag" : "";
+      const state = msgs || (ok ? badge("Ready", "good") : badge("Confirm to send", "warn"));
+      return `<tr class="${cls}"><td>${r.row}<br><button type="button" class="cs-x" data-remove="${idx}" title="Remove this row">✕</button></td>${ocrCell}<td class="cs-msgs">${state}</td>${cells}</tr>`;
     }).join("");
-    $("cs-review-body").innerHTML = notes + `<div class="table-wrap cs-review-wrap"><table class="cs-review-table"><thead><tr><th>#</th><th>Check</th>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+    $("cs-review-body").innerHTML = notes + `<div class="table-wrap cs-review-wrap"><table class="cs-review-table"><thead><tr><th>#</th>${hasOcr ? "<th>Scan</th>" : ""}<th>Check</th>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+    const pending = p.rows.filter(needsConfirm).length;
     const valid = p.rows.filter((r) => !r.errors.length).length;
     $("cs-submit").textContent = `Check status of ${valid} claim${valid === 1 ? "" : "s"}`;
-    $("cs-submit").disabled = !valid;
-    $("cs-review-count").textContent = `${p.rows.length} rows · ${valid} ready · ${p.rows.length - valid} need fixes`;
+    $("cs-submit").disabled = !valid || pending > 0;
+    $("cs-submit").title = pending ? `${pending} scanned row(s) still need confirmation (or remove them)` : "";
+    $("cs-confirm-all").hidden = !hasOcr;
+    $("cs-confirm-all").disabled = !p.rows.some((r) => needsConfirm(r) && !r.errors.length && !unreviewed(r).length);
+    $("cs-review-count").textContent = `${p.rows.length} rows · ${valid} ready` + (pending ? ` · ${pending} awaiting your confirmation` : "") + ` · ${p.rows.length - valid} need fixes`;
     $("cs-review-body").querySelectorAll("input[data-key]").forEach((inp) => inp.addEventListener("change", () => {
-      st.review.rows[Number(inp.dataset.idx)].data[inp.dataset.key] = inp.value;
+      const r = st.review.rows[Number(inp.dataset.idx)];
+      r.data[inp.dataset.key] = inp.value;
+      if (r.ocr) {
+        r.ocr.reviewed = Array.from(new Set([...(r.ocr.reviewed || []), inp.dataset.key]));
+        r.ocr.confirmed = false; // an edit needs a fresh confirmation
+      }
       st.review.dirty = true;
+      renderReview();
     }));
+    $("cs-review-body").querySelectorAll("button[data-confirm]").forEach((btn) => btn.addEventListener("click", () => {
+      const r = st.review.rows[Number(btn.dataset.confirm)];
+      r.ocr.confirmed = !r.ocr.confirmed;
+      renderReview();
+    }));
+    $("cs-review-body").querySelectorAll("button[data-remove]").forEach((btn) => btn.addEventListener("click", () => {
+      st.review.rows.splice(Number(btn.dataset.remove), 1);
+      st.review.rows.forEach((r, i) => { r.row = i + 1; });
+      st.review.count = st.review.rows.length;
+      renderReview();
+    }));
+  }
+
+  function confirmAllClean() {
+    let n = 0;
+    st.review.rows.forEach((r) => {
+      if (needsConfirm(r) && !r.errors.length && !unreviewed(r).length) { r.ocr.confirmed = true; n += 1; }
+    });
+    renderReview();
+    status(`${n} row(s) with no flagged fields confirmed. Rows with flagged fields still need your check.`, "is-ok");
   }
 
   async function revalidate() {
@@ -308,8 +389,10 @@
 
   async function init() {
     if (!$("panel-claims")) return;
-    $("cs-file").addEventListener("change", (e) => { uploadFile(e.target.files && e.target.files[0]); e.target.value = ""; });
+    $("cs-file").addEventListener("change", (e) => { uploadFiles(e.target.files); e.target.value = ""; });
+    $("cs-confirm-all").addEventListener("click", confirmAllClean);
     $("cs-demo").addEventListener("click", loadDemo);
+    $("cs-demo-scan").addEventListener("click", loadDemoScan);
     $("cs-revalidate").addEventListener("click", () => revalidate().then((r) => status(`${r.valid_count} of ${r.count} rows ready.`, "is-ok")).catch((e) => status(e.message, "is-error")));
     $("cs-submit").addEventListener("click", submitBatch);
     $("cs-review-errors").addEventListener("change", renderReview);
@@ -317,7 +400,7 @@
     const drop = $("cs-drop");
     ["dragover", "dragenter"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("is-over"); }));
     ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("is-over"); }));
-    drop.addEventListener("drop", (e) => uploadFile(e.dataTransfer.files && e.dataTransfer.files[0]));
+    drop.addEventListener("drop", (e) => uploadFiles(e.dataTransfer.files));
     try { await loadConfig(); } catch (e) { status(e.message, "is-error"); }
     loadHistory();
     const qs = new URLSearchParams(window.location.search);

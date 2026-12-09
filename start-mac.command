@@ -13,6 +13,16 @@ if [ ! -d ".venv" ]; then
   python3 -m venv .venv
 fi
 
+# OCR for scanned claim forms needs two system tools (one-time, optional): tesseract + poppler
+if ! command -v tesseract >/dev/null 2>&1 || ! command -v pdftoppm >/dev/null 2>&1; then
+  if command -v brew >/dev/null 2>&1; then
+    echo "Installing OCR tools for scanned claim forms (brew install tesseract poppler)..."
+    brew install tesseract poppler || echo "Could not install them. Scanned claim forms won't be readable until you run: brew install tesseract poppler"
+  else
+    echo "Note: to read scanned CMS-1500 forms, install Homebrew (https://brew.sh) and run: brew install tesseract poppler"
+  fi
+fi
+
 source .venv/bin/activate
 echo "Checking dependencies..."
 python -m pip install -q --upgrade pip

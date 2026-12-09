@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 
-from clients.registry import STEDI_CLAIM_STATUS_URL, STEDI_PAYERS_BASE
+from clients.registry import STEDI_CLAIM_STATUS_URL, STEDI_ELIGIBILITY_URL, STEDI_ERA_URL, STEDI_PAYERS_BASE, STEDI_POLL_TRANSACTIONS_URL
 
 MOCK_PAYERS = [
     {"stedi_payer_id": "MOCKA", "name": "Demo Health Plan", "primary_payer_id": "00999", "aliases": ["00999", "DEMOHP"], "names": ["Demo Health Plan"],
@@ -26,16 +26,32 @@ MOCK_PAYERS = [
      "transaction_support": {"claimStatus": "SUPPORTED"}},
     {"stedi_payer_id": "MOCKD", "name": "Paper Only Benefits", "primary_payer_id": "PAPR1", "aliases": ["PAPR1"], "names": ["Paper Only"],
      "transaction_support": {"claimStatus": "NOT_SUPPORTED"}},
+    # Public payer-directory names/IDs (no patient data): the state-suffixed BCBS ambiguity case.
+    {"stedi_payer_id": "MOCKBCMI", "name": "Blue Cross Blue Shield of Michigan", "primary_payer_id": "00710", "aliases": ["00710", "BCBSMI"], "names": ["BCBS Michigan"],
+     "transaction_support": {"claimStatus": "SUPPORTED"}},
+    {"stedi_payer_id": "MOCKBCCMI", "name": "Blue Cross Complete of Michigan", "primary_payer_id": "32002", "aliases": ["32002"], "names": [],
+     "transaction_support": {"claimStatus": "SUPPORTED"}},
+    {"stedi_payer_id": "MOCKCCMI", "name": "CareCentrix Blue Cross Blue Shield Michigan", "primary_payer_id": "11349", "aliases": ["11349"], "names": [],
+     "transaction_support": {"claimStatus": "SUPPORTED"}},
+    {"stedi_payer_id": "MOCKANMO", "name": "Anthem Blue Cross Blue Shield Missouri", "primary_payer_id": "241", "aliases": ["241"], "names": [],
+     "transaction_support": {"claimStatus": "SUPPORTED"}},
+    {"stedi_payer_id": "MOCKBCTX", "name": "Blue Cross Blue Shield of Texas", "primary_payer_id": "84980", "aliases": ["84980", "BCBSTX"], "names": [],
+     "transaction_support": {"claimStatus": "SUPPORTED"}},
 ]
 
 
 def mock_payer_search(query: str) -> list[dict[str, Any]]:
     q = "".join(ch for ch in (query or "").lower() if ch.isalnum())
     out = []
+    from claim_status_enrich import parse_payer_name
+
+    qtoks = set(parse_payer_name(query)[0])
     for p in MOCK_PAYERS:
         hay = [p["name"], p["primary_payer_id"], p["stedi_payer_id"], *p["aliases"], *p["names"]]
         if any(q and q in "".join(ch for ch in h.lower() if ch.isalnum()) for h in hay):
             out.append(p)
+        elif len(qtoks) >= 3 and len(qtoks & set(parse_payer_name(p["name"])[0])) >= 0.5 * len(qtoks) + 0.5:
+            out.append(p)  # like the real directory, a fuzzy name search can return several plans
     return out
 
 
@@ -164,6 +180,97 @@ def build_response(body: dict[str, Any], state: dict[str, Any]) -> tuple[int, di
     return not_found
 
 
+# ---------------------------------------------------------------- synthetic 835 ERAs and 271 eligibility
+def _cas(group: str, items: list[tuple[str, float]]) -> dict[str, Any]:
+    out: dict[str, Any] = {"claimAdjustmentGroupCode": group}
+    for i, (code, amt) in enumerate(items, start=1):
+        out["adjustmentReasonCode" + str(i)] = code
+        out["adjustmentAmount" + str(i)] = f"{amt:.2f}"
+    return out
+
+
+def make_era(txid: str, scenario: str, trace: str, pcn: str, acct: str, billed: float, paid: float, pay_date: str) -> dict[str, Any]:
+    """A synthetic 835 (Stedi JSON shape) whose numbers reconcile with the mock 277 claim."""
+    diff = round(billed - paid, 2)
+    claim_adj: list[dict[str, Any]]
+    lines: list[dict[str, Any]] = []
+    pr = 0.0
+    status = "1"
+    if scenario == "SEEREMIT":
+        pr = round(diff * 0.25, 2)
+        pr1 = round(pr * 0.6, 2)
+        claim_adj = [_cas("CO", [("45", round(diff - pr, 2))]), _cas("PR", [("1", pr1), ("2", round(pr - pr1, 2))])]
+    elif scenario == "RELMISMATCH":
+        pr = round(diff * 0.25, 2)
+        claim_adj = [_cas("CO", [("45", round(diff - pr, 2))]), _cas("PR", [("3", pr)])]
+    elif scenario == "PARTIAL":
+        claim_adj = [_cas("CO", [("45", 80.0), ("97", 100.0)])]
+        lines = [{"servicePaymentInformation": {"adjudicatedProcedureCode": "90837", "lineItemChargeAmount": "200.00", "lineItemProviderPaymentAmount": "120.00"},
+                  "serviceAdjustments": [_cas("CO", [("45", 80.0)])]},
+                 {"servicePaymentInformation": {"adjudicatedProcedureCode": "90785", "lineItemChargeAmount": "100.00", "lineItemProviderPaymentAmount": "0.00"},
+                  "serviceAdjustments": [_cas("CO", [("97", 100.0)])],
+                  "healthCareCheckRemarkCodes": [{"remarkCode": "M15"}]}]
+    elif scenario == "DENIED":
+        status = "4"
+        claim_adj = [_cas("CO", [("50", billed)])]
+    elif scenario == "ZEROPAY":
+        pr = billed
+        claim_adj = [_cas("PR", [("1", billed)])]
+    else:  # PAID / UNDERPAID / anything else: a plain contractual write-off
+        claim_adj = [_cas("CO", [("45", diff)])]
+    return {"meta": {"applicationMode": "test", "transactionId": txid},
+            "transactions": [{"financialInformation": {"checkIssueOrEFTEffectiveDate": pay_date, "totalActualProviderPaymentAmount": f"{paid:.2f}"},
+                              "paymentAndRemitReassociationDetails": {"checkOrEFTTraceNumber": trace},
+                              "detailInfo": [{"paymentInfo": [{"claimPaymentInfo": {
+                                  "patientControlNumber": acct, "payerClaimControlNumber": pcn, "claimStatusCode": status,
+                                  "totalClaimChargeAmount": f"{billed:.2f}", "claimPaymentAmount": f"{paid:.2f}",
+                                  "patientResponsibilityAmount": f"{pr:.2f}"}, "claimAdjustments": claim_adj, "serviceLines": lines}]}]}]}
+
+
+def register_era(state: dict[str, Any], scenario: str, body: dict[str, Any], payload: dict[str, Any]) -> None:
+    claims = payload.get("claims") or []
+    if not claims:
+        return
+    cs = claims[0].get("claimStatus") or {}
+    if scenario not in {"PAID", "SEEREMIT", "PARTIAL", "UNDERPAID", "DENIED", "ZEROPAY", "RELMISMATCH"}:
+        return
+    trace = cs.get("checkNumber") or "EFT-MOCK-" + scenario
+    if trace == "0":
+        trace = "EFT-MOCK-ZERO"
+    txid = "00000000-0000-4000-8000-" + format(len(state.setdefault("eras", {})) + 1, "012d")
+    pcn = cs.get("tradingPartnerClaimNumber") or ""
+    if any(e["pcn"] == pcn for e in state["eras"].values()):
+        return
+    state["eras"][txid] = {"pcn": pcn, "json": make_era(txid, scenario, trace, pcn, "MOCKACCT", float(cs.get("submittedAmount") or 0),
+                                                         float(cs.get("amountPaid") or 0), (cs.get("paidDate") or date.today().isoformat())[:10].replace("-", ""))}
+
+
+def build_eligibility(body: dict[str, Any]) -> dict[str, Any]:
+    sub = body.get("subscriber") or {}
+    deps = body.get("dependents") or []
+    sc = scenario_for(sub.get("memberId", ""))
+    out: dict[str, Any] = {"meta": {"applicationMode": "mock"}, "payer": {"name": "DEMO HEALTH PLAN"},
+                           "subscriber": {"memberId": sub.get("memberId"), "firstName": (sub.get("firstName") or "").upper(),
+                                          "lastName": (sub.get("lastName") or "").upper(), "dateOfBirth": "19800101", "groupNumber": "MOCKGRP1"},
+                           "planStatus": [{"statusCode": "1", "status": "Active Coverage", "serviceTypeCodes": ["30"]}],
+                           "benefitsInformation": [{"code": "1", "name": "Active Coverage", "serviceTypeCodes": ["30"]}]}
+    if sc == "NOTFOUND" or (sc == "RELMISMATCH" and not deps):
+        out["planStatus"], out["benefitsInformation"] = [], []
+        out["subscriber"]["aaaErrors"] = [{"code": "75", "description": "Subscriber/Insured Not Found", "followupAction": "Please Correct and Resubmit"}]
+    elif sc == "RELMISMATCH":
+        d = deps[0]
+        out["dependents"] = [{"firstName": (d.get("firstName") or "").upper(), "lastName": (d.get("lastName") or "").upper(), "dateOfBirth": "20120615",
+                              "relationToSubscriber": "Child", "relationToSubscriberCode": "19"}]
+    return out
+
+
+def poll_page(state: dict[str, Any]) -> dict[str, Any]:
+    items = [{"transactionId": txid, "processedAt": "2099-01-01T00:00:00Z", "mode": "test",
+              "x12": {"metadata": {"transaction": {"transactionSetIdentifier": "835"}}}} for txid in (state.get("eras") or {})]
+    items.append({"transactionId": "00000000-0000-4000-8000-ffffffffffff", "mode": "test", "x12": {"metadata": {"transaction": {"transactionSetIdentifier": "277"}}}})
+    return {"items": items, "nextPageToken": "mock-token"}
+
+
 def mock_transport(state: dict[str, Any] | None = None) -> httpx.MockTransport:
     state = state if state is not None else {}
 
@@ -173,7 +280,20 @@ def mock_transport(state: dict[str, Any] | None = None) -> httpx.MockTransport:
             body = json.loads(request.content or b"{}")
             state.setdefault("bodies", []).append(body)
             status, payload = build_response(body, state)
+            if status == 200:
+                register_era(state, scenario_for((body.get("subscriber") or {}).get("memberId", "")), body, payload)
             return httpx.Response(status, json=payload)
+        if url == STEDI_ELIGIBILITY_URL and request.method == "POST":
+            body = json.loads(request.content or b"{}")
+            state.setdefault("eligibility_calls", []).append({"providers": body.get("provider"), "dependents": bool(body.get("dependents"))})
+            return httpx.Response(200, json=build_eligibility(body))
+        if url.startswith(STEDI_POLL_TRANSACTIONS_URL) and request.method == "GET":
+            state["polls"] = state.get("polls", 0) + 1
+            return httpx.Response(200, json=poll_page(state))
+        if request.method == "GET" and url.startswith(STEDI_ERA_URL.split("{")[0]) and url.endswith("/835"):
+            txid = url.split("/")[-2]
+            era = (state.get("eras") or {}).get(txid)
+            return httpx.Response(200, json=era["json"]) if era else httpx.Response(404, json={"message": "not found"})
         if url.startswith(f"{STEDI_PAYERS_BASE}/payers/search"):
             q = request.url.params.get("query", "")
             return httpx.Response(200, json={"items": [{"payer": {"stediId": p["stedi_payer_id"], "displayName": p["name"],

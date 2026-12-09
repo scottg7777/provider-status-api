@@ -215,6 +215,10 @@ STEDI_PAYERS_BASE = "https://payers.us.stedi.com/2024-04-01"
 STEDI_HEALTHCARE_BASE = "https://healthcare.us.stedi.com/2024-04-01"
 STEDI_ELIGIBILITY_URL = f"{STEDI_HEALTHCARE_BASE}/change/medicalnetwork/eligibility/v3"
 STEDI_CLAIM_STATUS_URL = f"{STEDI_HEALTHCARE_BASE}/change/medicalnetwork/claimstatus/v2"
+# 835 ERA discovery (Poll transactions) and retrieval (835 ERA Report), per stedi.com/docs/healthcare/api-reference/
+# get-poll-transactions and get-healthcare-reports-835 (checked 2026-12-09).
+STEDI_POLL_TRANSACTIONS_URL = "https://core.us.stedi.com/2023-08-01/polling/transactions"
+STEDI_ERA_URL = f"{STEDI_HEALTHCARE_BASE}/change/medicalnetwork/reports/v2/" + "{transaction_id}/835"
 
 
 def _norm(value: str) -> str:

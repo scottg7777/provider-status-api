@@ -30,6 +30,7 @@ SYN = {
     "subscriber_dob": "1971-01-01", "subscriber_gender": "F", "patient_is_subscriber": "Y", "patient_first_name": "",
     "patient_last_name": "", "patient_dob": "", "patient_gender": "", "dos_from": "2026-11-20", "dos_to": "2026-11-20",
     "billed_amount": "180.00", "expected_amount": "", "patient_account_number": "ACCT-1", "payer_claim_number": "", "cpt_codes": "90837",
+    "billing_provider_name": "", "rendering_provider_name": "",
 }
 PHI_VALUES = ("QQSYN12345", "Zelda", "ZELDA", "Quuxworth", "QUUXWORTH", "1971-01-01", "19710101")
 

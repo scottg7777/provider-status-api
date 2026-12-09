@@ -385,3 +385,63 @@ async def claim_status_check(
                 retry_after = None
         raise StediClaimStatusHTTPError(response.status_code, payload if isinstance(payload, dict) else None, retry_after)
     return payload if isinstance(payload, dict) else {}
+
+
+class StediReportHTTPError(Exception):
+    """Non-200 from the transaction-polling or 835 ERA endpoints (status code only; never the body)."""
+
+    def __init__(self, status_code: int):
+        super().__init__(f"Stedi request returned HTTP {status_code}")
+        self.status_code = status_code
+
+
+def _report_headers(mock: bool) -> dict[str, str]:
+    return {"Authorization": "mock-no-key", "Accept": "application/json"} if mock else _auth_headers()
+
+
+async def poll_transactions(
+    client: httpx.AsyncClient,
+    *,
+    start: str | None = None,
+    page_token: str | None = None,
+    page_size: int = 500,
+    mock: bool = False,
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    """One page of processed transactions (277CA/835), oldest first. Pass startDateTime or a pageToken."""
+    from .registry import STEDI_POLL_TRANSACTIONS_URL
+
+    params: dict[str, Any] = {"pageSize": page_size}
+    if page_token:
+        params["pageToken"] = page_token
+    elif start:
+        params["startDateTime"] = start
+    response = await client.get(STEDI_POLL_TRANSACTIONS_URL, params=params, headers=_report_headers(mock),
+                                timeout=httpx.Timeout(timeout, connect=10.0))
+    if response.status_code in {401, 403}:
+        raise PermissionError("Stedi authentication failed. Check STEDI_API_KEY.")
+    if response.status_code != 200:
+        raise StediReportHTTPError(response.status_code)
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = {}
+    return payload if isinstance(payload, dict) else {}
+
+
+async def get_era_835(client: httpx.AsyncClient, transaction_id: str, *, mock: bool = False, timeout: float = 30.0) -> dict[str, Any]:
+    """Fetch one processed 835 ERA as JSON. Never logs the response (it carries patient names)."""
+    from .registry import STEDI_ERA_URL
+
+    headers = {**_report_headers(mock), "Accept-Encoding": "gzip"}
+    response = await client.get(STEDI_ERA_URL.format(transaction_id=transaction_id), headers=headers,
+                                timeout=httpx.Timeout(timeout, connect=10.0))
+    if response.status_code in {401, 403}:
+        raise PermissionError("Stedi authentication failed. Check STEDI_API_KEY.")
+    if response.status_code != 200:
+        raise StediReportHTTPError(response.status_code)
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = {}
+    return payload if isinstance(payload, dict) else {}

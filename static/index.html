@@ -40,6 +40,7 @@
       <button class="tab" role="tab" aria-selected="false" data-tab="lookup">Single Lookup</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="eligibility">Eligibility Readiness</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="batch">Batch Lookup</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="claims">Claim Status</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="profile">Payer Profile</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="payers">Supported Payers</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="history">Recent History</button>
@@ -226,6 +227,56 @@
         <div id="batch-results"></div>
       </section>
 
+      <section id="panel-claims" class="panel" role="tabpanel" hidden>
+        <div id="cs-mock-banner" class="callout cs-mock-banner" hidden><strong>Mock mode.</strong> Results come from a synthetic in-process backend; Stedi is never called. Restart without CLAIM_STATUS_MOCK to check real claims.</div>
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Claim status &amp; root cause</h2>
+              <p class="muted">Check a stack of claims with Stedi's real-time claim status (276/277). Problems get a plain-English root cause and next step. Only claims the payer has already accepted can be found.</p>
+            </div>
+            <div id="cs-mode"></div>
+          </div>
+          <div id="cs-drop" class="cs-drop">
+            <label class="btn btn-primary file-btn">
+              Upload claims (CSV, XLSX or CMS-1500 PDF)
+              <input id="cs-file" type="file" accept=".csv,.xlsx,.xlsm,.pdf,text/csv" hidden>
+            </label>
+            <span class="muted">or drop a file here</span>
+            <span class="cs-spacer"></span>
+            <a class="btn btn-ghost btn-sm" href="/claim-status/template?format=xlsx">Template (XLSX)</a>
+            <a class="btn btn-ghost btn-sm" href="/claim-status/template?format=csv">Template (CSV)</a>
+            <button type="button" id="cs-demo" class="btn btn-ghost btn-sm" hidden>Load synthetic demo batch</button>
+          </div>
+          <div class="row-actions">
+            <label class="field cs-name-field"><span>Batch name <em>(optional)</em></span><input id="cs-name" maxlength="120" placeholder="e.g. BCBS follow-up week of 12/7"></label>
+            <span id="cs-ocr-note" class="muted small"></span>
+          </div>
+          <p class="phi-notice muted small">Claim data stays on this computer (local, owner-only files). Results show initials and the last 4 of the member ID only. Nothing is logged except batch/row numbers, payer IDs and status codes.</p>
+        </div>
+        <div id="cs-status" class="status-line" hidden></div>
+        <div id="cs-review" class="card" hidden>
+          <div class="card-head">
+            <div>
+              <h2>Review before sending</h2>
+              <p class="muted" id="cs-review-count"></p>
+            </div>
+            <label class="cs-check"><input type="checkbox" id="cs-review-errors"> Only rows that need fixes</label>
+          </div>
+          <div id="cs-review-body"></div>
+          <div class="row-actions">
+            <button type="button" id="cs-cancel" class="btn btn-ghost">Cancel</button>
+            <button type="button" id="cs-revalidate" class="btn btn-ghost">Re-check edits</button>
+            <button type="button" id="cs-submit" class="btn btn-primary">Check status</button>
+          </div>
+        </div>
+        <div id="cs-results"></div>
+        <div class="card">
+          <div class="card-head"><div><h2>Saved batches</h2><p class="muted">Stored only on this computer. Purge a batch to delete its claim data.</p></div></div>
+          <div id="cs-history"></div>
+        </div>
+      </section>
+
       <section id="panel-profile" class="panel" role="tabpanel" hidden>
         <form id="profile-form" class="lookup-form card" autocomplete="off">
           <div class="card-head">
@@ -304,5 +355,6 @@
   </div>
 
   <script src="/static/app.js" defer></script>
+  <script src="/static/claims.js" defer></script>
 </body>
 </html>

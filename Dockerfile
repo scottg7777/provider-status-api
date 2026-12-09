@@ -9,7 +9,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py service.py models.py cli.py ./
+COPY *.py ./
+COPY claim_status_rules ./claim_status_rules
 COPY clients ./clients
 COPY static ./static
 

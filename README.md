@@ -241,3 +241,112 @@ python cli.py payer-profile "Davis Vision" --state TN --live --json
 The web UI has a **Payer Profile** tab (`/?tab=profile&name=Cigna&state=TN`).
 
 To add or update a carve-out, edit `ENTRIES` / `S` in `carveouts.py`: cite at least one public URL, set the states it applies to, and bump `LAST_VERIFIED`. Self-funded employer plans can still use a different vendor, so always confirm on the member's ID card.
+
+
+## Claim Status (batch 276/277 + root cause)
+
+A **Claim Status** tab, matching API endpoints and a CLI command check a stack of claims
+with Stedi's [Real-Time Claim Status API](https://www.stedi.com/docs/healthcare/api-reference/post-healthcare-claim-status)
+(X12 276/277). Every claim with a problem gets a plain-English **root cause** and a **recommended
+next step**.
+
+### Use it
+
+1. Start the app as usual (`start-mac.command` / `start-windows.bat`, or
+   `uvicorn app:app --host 127.0.0.1 --port 8080`) with `STEDI_API_KEY` set, then open the **Claim Status** tab.
+2. Download the template (**Template (XLSX)** or **Template (CSV)**), fill one row per claim, then upload it.
+   You can also upload a CMS-1500 PDF (best-effort; see limits below).
+3. Review the parsed rows. Errors are shown per row and you can fix cells in place. Click **Check status**.
+4. Read the results: summary counts and dollars by bucket, filters (problems only, payer, bucket,
+   category, search), and one row per claim. Click a row to see every next step, flags, search attempts,
+   service lines and other matching claims.
+5. **Export XLSX** (Summary, Problems, All claims, Service lines) or **Export CSV**. **Re-run unresolved**
+   re-checks everything that isn't paid or finalized without problems. **Purge batch** deletes the batch's data.
+
+CLI:
+
+```bash
+python cli.py claim-status batch.csv -o results.xlsx        # live (needs STEDI_API_KEY)
+python cli.py claim-status batch.xlsx -o results.csv --concurrency 3
+python cli.py claim-status batch.csv --dry-run              # parse + validate only
+python cli.py claim-status demo.csv --mock -o demo.xlsx     # synthetic backend, never calls Stedi
+```
+
+The CLI prints counts, dollars and the problem list (row, account #, payer, status, root cause and next step).
+It saves the batch to local history unless you pass `--no-save`.
+
+### Template columns
+
+| Column | Notes |
+| --- | --- |
+| Payer Name / Payer ID | One is required. Keep leading zeros in payer IDs. Names are resolved via Stedi's payer search (cached). |
+| Billing NPI / Billing TIN / Billing ETIN | Billing NPI or TIN required. TIN is used for the third search attempt. |
+| Rendering NPI | Optional (sent as ServiceProvider on attempt 2). |
+| Member ID, Subscriber First/Last Name | Required, exactly as on the card. |
+| Subscriber DOB / Gender | DOB is required when the patient is the subscriber. Gender is M/F/U. |
+| Patient Is Subscriber | Y/Self/18 or N/Child/Spouse/Dependent. If N, fill Patient First/Last (and ideally DOB/Gender). |
+| DOS From / DOS To | MM/DD/YYYY or YYYY-MM-DD. No future dates. |
+| Billed Amount, Expected Amount | Billed is used for matching. Expected (optional) enables underpayment checks. |
+| Patient Account #, Payer Claim #, CPT Codes | Optional. Used to pick the right claim when the payer returns several. |
+
+Headers are matched loosely. For example, "Insured ID", "DOS", "Charges", "Relationship" and "ICN" all work.
+Up to 500 claims per batch.
+
+### How a claim is searched
+
+Stedi warns that sending too much information hurts matching, so each claim uses up to three attempts
+and records which one matched:
+
+1. **Base**: billing NPI, subscriber (plus dependent when the patient isn't the subscriber), DOS ±7 days (clamped to today).
+2. **Exact DOS + billed amount** (plus rendering NPI, and the payer claim # if the payer said "too many matches").
+3. **Billing TIN instead of NPI** (only when a TIN is given).
+
+Calls run with a concurrency limit (`CLAIM_STATUS_CONCURRENCY`, default 3). HTTP 429/5xx and timeouts are
+retried with exponential backoff (honoring Retry-After). If the Payer Network says a payer doesn't
+support claim status, the claim isn't sent.
+
+### What the statuses mean
+
+| Bucket | Category codes | Meaning |
+| --- | --- | --- |
+| Paid | F1, or F0/F3 with payment | Finalized with payment. Reconcile with the 835 ERA. |
+| Partially paid / underpaid | F1 with denied or $0 lines, or paid below Expected | Some lines unpaid or short-paid. Pull the ERA CARC/RARC codes. |
+| Denied / zero pay | F2, F4, F0 with $0 paid | Treated as a denial until the ERA says otherwise (CARC 1/2/3 means patient responsibility). |
+| Pending | P0, P1, P2, P5 | In adjudication. Flagged as a problem once more than 45 days past DOS. |
+| Info requested | P3, P4, R0–R17 | The payer is waiting on records or information. The status code says what. |
+| Acknowledged | A0, A1, A2, A5 | Received or accepted, not yet adjudicated. |
+| Rejected | A3, A6, A7, A8 | Never entered adjudication. Fix the field named by the status/entity code and submit as a new claim. |
+| Not found | A4, D0, status 35 | Checklist: payer ID, DOS, member ID, subscriber vs dependent, and 277CA acceptance. |
+| Multiple matches | more than one claim, or 485 | Picked by payer claim #, account # or amount when possible. |
+| Error | E0–E4, 484/689, 494/667, HTTP errors | E1/E2/484/689 are temporary (re-run later). 494/667 mean the payer doesn't support real-time status. |
+
+Cross-checks compare the payer's response with the claim and flag mismatches: subscriber/dependent
+relationship (for example, the claim says Self but the payer has the patient as a dependent), name,
+DOB, member ID, billed amount and payer claim #. "See remittance" (status 1) recommends pulling the 835.
+
+The rules live in `claim_status_rules/`:
+- `rules.json` holds the editable cause and fix guidance.
+- `x12_category_codes.json` and `x12_status_codes.json` hold the official X12 code lists (ECL 507/508, retrieved 2026-12-08).
+- `entity_codes.json` holds the entity codes.
+
+A test checks that every code in `rules.json` exists in the official lists.
+
+### PHI and storage
+
+- Batches are stored only in `claim_status_data/` (or `CLAIM_STATUS_DATA_DIR`). The folder is mode 700, each file is mode 600, and the folder is gitignored.
+- The API, UI and exports show patient initials and the last 4 digits of the member ID only. Names and DOBs stay in the local batch file, which is needed for re-runs. Purge a batch to delete it.
+- Raw 277 responses and X12 are never stored. Payer error text is scrubbed of the row's member ID, names and DOBs.
+- Logs contain only the batch ID, row number, payer ID, attempt number and status codes.
+
+### Mock mode (demos, screenshots, training)
+
+`CLAIM_STATUS_MOCK=1 uvicorn app:app --port 8091` routes claim status and payer search to a synthetic,
+in-process backend, and **Load synthetic demo batch** fills one claim for every scenario. Stedi is never
+called in mock mode. In live mode, the synthetic demo member IDs are refused so they can't reach Stedi.
+
+### Limits
+
+- The payer only returns claims it has **accepted** into adjudication. Rejected claims (check the 277CA) and test claims won't be found. New claims can take 3–10 days to appear.
+- Payers vary: some don't return service lines, amounts or check numbers. Some return `E1` for bad requests, and some don't support real-time claim status at all (494/667).
+- Paid and allowed amounts here aren't a remittance. Use the 835 ERA for CARC/RARC adjustment codes.
+- CMS-1500 PDF parsing is best-effort. It reads text-layer PDFs (pdftotext/pypdf) and image-only PDFs only when `tesseract` and `pdftoppm` are installed. Patient and subscriber names and DOBs usually have to be typed in the review grid.

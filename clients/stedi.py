@@ -334,3 +334,54 @@ async def search_payers_raw(client: httpx.AsyncClient, query: str, *, limit: int
         elif isinstance(raw, dict):
             out.append({"payer": raw})
     return out[:limit]
+
+
+class StediClaimStatusHTTPError(Exception):
+    """Non-200 response from the claim status endpoint (status code + Stedi error payload only)."""
+
+    def __init__(self, status_code: int, payload: dict[str, Any] | None, retry_after: float | None = None):
+        super().__init__(f"Stedi claim status request returned HTTP {status_code}")
+        self.status_code = status_code
+        self.payload = payload or {}
+        self.retry_after = retry_after
+
+
+async def claim_status_check(
+    client: httpx.AsyncClient,
+    body: dict[str, Any],
+    *,
+    timeout: float = 70.0,
+    mock: bool = False,
+) -> dict[str, Any]:
+    """POST a real-time 276 to Stedi and return the parsed 277 JSON.
+
+    PHI safety: never logs or prints the request body or the response. Raises PermissionError
+    on 401/403, StediClaimStatusHTTPError on other non-200 responses; httpx transport errors
+    propagate. mock=True is only for a client wired to a mock transport (no API key is sent).
+    """
+    from .registry import STEDI_CLAIM_STATUS_URL
+
+    auth = {"Authorization": "mock-no-key", "Accept": "application/json"} if mock else _auth_headers()
+    headers = {**auth, "Content-Type": "application/json"}
+    response = await client.post(
+        STEDI_CLAIM_STATUS_URL,
+        json=body,
+        headers=headers,
+        timeout=httpx.Timeout(timeout, connect=10.0),
+    )
+    if response.status_code in {401, 403}:
+        raise PermissionError("Stedi authentication failed. Check STEDI_API_KEY.")
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    if response.status_code != 200:
+        retry_after = None
+        raw_retry = response.headers.get("retry-after")
+        if raw_retry:
+            try:
+                retry_after = float(raw_retry)
+            except ValueError:
+                retry_after = None
+        raise StediClaimStatusHTTPError(response.status_code, payload if isinstance(payload, dict) else None, retry_after)
+    return payload if isinstance(payload, dict) else {}

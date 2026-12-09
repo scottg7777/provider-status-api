@@ -214,6 +214,7 @@ STEDI_PAYERS_BASE = "https://payers.us.stedi.com/2024-04-01"
 # stedi.com/docs/healthcare/api-reference/post-healthcare-eligibility-legacy (2026-11-20).
 STEDI_HEALTHCARE_BASE = "https://healthcare.us.stedi.com/2024-04-01"
 STEDI_ELIGIBILITY_URL = f"{STEDI_HEALTHCARE_BASE}/change/medicalnetwork/eligibility/v3"
+STEDI_CLAIM_STATUS_URL = f"{STEDI_HEALTHCARE_BASE}/change/medicalnetwork/claimstatus/v2"
 
 
 def _norm(value: str) -> str:

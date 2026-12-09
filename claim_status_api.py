@@ -1,0 +1,237 @@
+"""HTTP endpoints for batch claim status (mounted by app.py)."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+from datetime import datetime, timezone
+from typing import Any
+
+import httpx
+from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+
+import claim_status as cs
+import claim_status_export as cs_export
+import claim_status_input as cs_input
+import claim_status_store as store
+from clients import stedi as stedi_client
+
+router = APIRouter(prefix="/claim-status", tags=["claim-status"])
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024
+_DEMO_MEMBER = re.compile(r"^ZZ(" + "|".join(sorted(__import__("claim_status_mock").SCENARIOS, key=len, reverse=True)) + r")\d+$", re.I)
+
+
+def mock_enabled() -> bool:
+    return os.environ.get("CLAIM_STATUS_MOCK", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def concurrency() -> int:
+    try:
+        return max(1, min(10, int(os.environ.get("CLAIM_STATUS_CONCURRENCY", "3"))))
+    except ValueError:
+        return 3
+
+
+def claim_client(request: Request) -> httpx.AsyncClient:
+    client = getattr(request.app.state, "claim_http", None)
+    return client or request.app.state.http
+
+
+class BatchIn(BaseModel):
+    name: str | None = Field(None, max_length=120)
+    rows: list[dict[str, Any]] = Field(..., min_length=1, max_length=cs_input.MAX_ROWS)
+
+
+class RowsIn(BaseModel):
+    rows: list[dict[str, Any]] = Field(..., min_length=1, max_length=cs_input.MAX_ROWS)
+
+
+def guard_rows(rows: list[dict[str, Any]], mock: bool) -> list[dict[str, Any]]:
+    """In live mode never send the synthetic demo members to Stedi."""
+    if mock:
+        return rows
+    for r in rows:
+        if _DEMO_MEMBER.match((r["data"].get("member_id") or "")) and not r["errors"]:
+            r["errors"].append("Member ID: synthetic demo member - not sent to Stedi in live mode")
+    return rows
+
+
+@router.get("/config")
+async def config() -> dict[str, Any]:
+    from claim_status_pdf import ocr_available
+
+    return {"mock": mock_enabled(), "stedi_configured": stedi_client.is_configured(), "max_rows": cs_input.MAX_ROWS,
+            "ocr_available": ocr_available(), "concurrency": concurrency(),
+            "columns": [{"key": k, "header": h, "note": n} for k, h, n in cs_input.COLUMNS]}
+
+
+@router.get("/template")
+async def template(format: str = Query("csv", pattern="^(csv|xlsx)$")) -> Response:
+    if format == "xlsx":
+        return Response(cs_input.template_xlsx(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": 'attachment; filename="claim-status-template.xlsx"'})
+    return Response(cs_input.template_csv(), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="claim-status-template.csv"'})
+
+
+@router.get("/demo.csv")
+async def demo_csv() -> Response:
+    if not mock_enabled():
+        raise HTTPException(status_code=404, detail="The synthetic demo batch is only available in mock mode (CLAIM_STATUS_MOCK=1).")
+    from claim_status_mock import demo_csv as make
+
+    return Response(make(), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="claim-status-demo.csv"'})
+
+
+@router.post("/parse")
+async def parse(file: UploadFile = File(...)) -> dict[str, Any]:
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="File is larger than 15 MB.")
+    try:
+        parsed = cs_input.parse_upload(file.filename or "", data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Couldn't read this file ({exc.__class__.__name__}).") from exc
+    guard_rows(parsed["rows"], mock_enabled())
+    parsed["valid_count"] = sum(1 for r in parsed["rows"] if not r["errors"])
+    parsed["error_count"] = parsed["count"] - parsed["valid_count"]
+    return parsed
+
+
+@router.post("/validate")
+async def validate(payload: RowsIn) -> dict[str, Any]:
+    rows = guard_rows(cs_input.validate_rows(payload.rows), mock_enabled())
+    return {"rows": rows, "count": len(rows), "valid_count": sum(1 for r in rows if not r["errors"])}
+
+
+async def _run(app_state: Any, client: httpx.AsyncClient, batch: dict[str, Any], indices: list[int]) -> None:
+    mock = batch["mode"] == "mock"
+    lock = asyncio.Lock()
+    batch["status"] = "running"
+    batch["progress"] = {"done": 0, "total": len(indices)}
+    store.save(batch)
+    rows = [batch["rows"][i] for i in indices]
+    pos = {r["row"]: i for i, r in zip(indices, rows)}
+
+    async def on_result(res: dict[str, Any]) -> None:
+        async with lock:
+            i = pos[res["row"]]
+            prev = batch["results"][i] if i < len(batch["results"]) else None
+            if prev and prev.get("bucket"):
+                res["previous_bucket"] = prev.get("bucket")
+            batch["results"][i] = res
+            batch["progress"]["done"] += 1
+            batch["summary"] = cs.summarize([r for r in batch["results"] if r])
+            store.save(batch)
+
+    try:
+        await cs.run_rows(client, rows, mock=mock, batch_id=batch["id"], concurrency=concurrency(), on_result=on_result)
+        batch["status"] = "done"
+    except Exception as exc:
+        batch["status"] = "failed"
+        batch["error"] = str(exc) if isinstance(exc, RuntimeError) else exc.__class__.__name__
+    batch["summary"] = cs.summarize([r for r in batch["results"] if r])
+    store.save(batch)
+
+
+def _start(request: Request, batch: dict[str, Any], indices: list[int]) -> None:
+    tasks = getattr(request.app.state, "claim_tasks", None)
+    if tasks is None:
+        tasks = request.app.state.claim_tasks = {}
+    task = asyncio.create_task(_run(request.app.state, claim_client(request), batch, indices))
+    tasks[batch["id"]] = task
+    task.add_done_callback(lambda _t, bid=batch["id"]: tasks.pop(bid, None))
+
+
+@router.post("/batch")
+async def create_batch(payload: BatchIn, request: Request) -> dict[str, Any]:
+    mock = mock_enabled()
+    if not mock and not stedi_client.is_configured():
+        raise HTTPException(status_code=400, detail=stedi_client.NOT_CONFIGURED_MESSAGE)
+    rows = guard_rows(cs_input.validate_rows(payload.rows), mock)
+    batch = {
+        "id": store.new_batch_id(),
+        "name": (payload.name or "").strip() or f"Batch {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "mode": "mock" if mock else "live",
+        "status": "queued",
+        "runs": 1,
+        "rows": rows,
+        "results": [None] * len(rows),
+        "progress": {"done": 0, "total": len(rows)},
+    }
+    store.save(batch)
+    _start(request, batch, list(range(len(rows))))
+    return store.public_header(batch)
+
+
+def _load(batch_id: str) -> dict[str, Any]:
+    try:
+        return store.load(batch_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Batch not found") from exc
+
+
+@router.get("/batches")
+async def batches() -> dict[str, Any]:
+    return {"batches": store.list_batches()}
+
+
+@router.get("/batch/{batch_id}")
+async def get_batch(batch_id: str) -> dict[str, Any]:
+    b = _load(batch_id)
+    view = store.public_view(b)
+    view["results"] = [r for r in view["results"] if r]
+    return view
+
+
+@router.get("/batch/{batch_id}/export")
+async def export(batch_id: str, format: str = Query("xlsx", pattern="^(csv|xlsx)$"), problems_only: bool = False) -> Response:
+    b = _load(batch_id)
+    results = [r for r in b.get("results") or [] if r]
+    if problems_only:
+        results = [r for r in results if r.get("problem")]
+    fname = f"claim-status-{batch_id}"
+    if format == "csv":
+        return Response(cs_export.to_csv(results), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{fname}.csv"'})
+    view = {**store.public_view(b), "results": results}
+    return Response(cs_export.to_xlsx(view), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{fname}.xlsx"'})
+
+
+@router.post("/batch/{batch_id}/rerun")
+async def rerun(batch_id: str, request: Request) -> dict[str, Any]:
+    b = _load(batch_id)
+    if b.get("status") in {"running", "queued"}:
+        raise HTTPException(status_code=409, detail="This batch is still running.")
+    mode = "mock" if mock_enabled() else "live"
+    if b.get("mode") != mode:
+        raise HTTPException(status_code=409, detail=f"This batch was run in {b.get('mode')} mode; the server is in {mode} mode.")
+    if mode == "live" and not stedi_client.is_configured():
+        raise HTTPException(status_code=400, detail=stedi_client.NOT_CONFIGURED_MESSAGE)
+    indices = [i for i, (row, res) in enumerate(zip(b["rows"], b["results"]))
+               if not row.get("errors") and (res is None or cs.is_unresolved(res))]
+    if not indices:
+        return {**store.public_header(b), "rerun_count": 0, "message": "Nothing to re-run - every claim is resolved."}
+    b["runs"] = int(b.get("runs", 1)) + 1
+    store.save(b)
+    _start(request, b, indices)
+    return {**store.public_header(b), "rerun_count": len(indices)}
+
+
+@router.delete("/batch/{batch_id}")
+async def purge(batch_id: str, request: Request) -> dict[str, Any]:
+    tasks = getattr(request.app.state, "claim_tasks", {}) or {}
+    if batch_id in tasks:
+        raise HTTPException(status_code=409, detail="This batch is still running.")
+    try:
+        deleted = store.delete(batch_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Batch not found") from exc
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Batch not found")
+    return {"deleted": batch_id}

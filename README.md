@@ -18,6 +18,15 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
+**Reading scanned claim forms (OCR)** also needs two system tools (CSV/XLSX and text-layer PDFs work without them):
+
+| OS | Install |
+| --- | --- |
+| macOS | `brew install tesseract poppler` (`start-mac.command` offers to do this for you) |
+| Ubuntu/Debian | `sudo apt install tesseract-ocr poppler-utils` |
+| Windows | Tesseract (`winget install UB-Mannheim.TesseractOCR`) and [Poppler for Windows](https://github.com/oschwartz10612/poppler-windows), both on PATH |
+| Docker | already in the Dockerfile |
+
 To enable Stedi EDI enrollment lookups, export a key from the Stedi dashboard (Developer → API keys). The key is read **only** from the environment and is never written to logs or response bodies:
 
 ```bash
@@ -49,6 +58,8 @@ uvicorn app:app --host 127.0.0.1 --port 8080
 | `GET` | `/readiness-report?npi=` | Readiness-to-bill report: overall verdict + per-payer table from every public source and Stedi |
 | `POST` | `/eligibility-readiness` | Eligibility Readiness Check: one Stedi real-time 270/271 under the NPI, classified as RECOGNIZED / PROVIDER_NOT_RECOGNIZED / PATIENT_ISSUE / PAYER_UNAVAILABLE / INCONCLUSIVE |
 | `GET` | `/payers/search?q=` | Stedi Payer Network search (payer typeahead) with eligibility / claims / ERA support |
+| `GET` | `/payer-profile?name=&state=&live=false` | Payer profile: payer vs line of business, Stedi IDs/aliases/other names, operating states, coverage types, transaction support, and BH / PT / dental carve-outs |
+| `GET` | `/payer-profile/carve-out-table` | The curated, sourced carve-out reference table |
 | `GET` | `/eligibility-readiness/prefill?npi=` | Provider name from NPPES (org vs. first/last) to prefill the check |
 | `GET` | `/eligibility-readiness/mock-requests` | Stedi-documented PHI-free mock requests (Stedi **test** API key only) |
 
@@ -202,6 +213,9 @@ test_eligibility.py Eligibility readiness unit tests (mocked Stedi, PHI-not-logg
 eligibility.py      Eligibility readiness request building + 271 classification
 name_search.py      Friendly NPPES name search, ranking, affiliated providers
 readiness.py        Readiness-to-bill report and verdict logic
+claim_status*.py    Batch claim status (276/277), root cause rules, upload parsing, storage
+claim_status_ocr.py CMS-1500 text-layer/OCR reader (zone OCR, validation, confidence)
+synthetic_cms1500.py Fake CMS-1500 forms for tests and the mock-mode demo
 clients/cms_extra.py  CMS opt-out, Order & Referring, reassignment, revalidation
 clients/leie.py     HHS-OIG LEIE exclusion list (cached CSV)
 test_find_report.py Name search / sources / verdict tests (+ live NPPES checks)
@@ -211,3 +225,162 @@ clients/fhir.py     Plan-Net FHIR
 clients/stedi.py    Stedi enrollments, payer search, real-time eligibility
 clients/registry.py Live and unsupported payer lists
 ```
+
+
+## Payer profile check
+
+Answers the credentialing team's payer questions without any patient data:
+
+1. **Real payer or a line of business?** The name is matched against Stedi's Payer Network. Results:
+   `payer` (its own payer ID), `line_of_business` (its own Stedi payer ID but a product line of a parent, e.g. BlueCare Tennessee under BCBST),
+   `other_name` (no payer ID of its own; Stedi lists it as another name of a payer, so transactions route there),
+   `other_name_ambiguous` (listed under more than one payer), `closest_match` / `weak_match`, or `not_found`.
+   Parents are found from a small sourced parent table and from Stedi data (subdomain of the parent's website, or same website and the parent's name contained in the product's name).
+2. **States:** Stedi `operatingStates` (`NATIONAL` = all states) and whether the requested state is covered. If Stedi lists no states, the answer is "not confirmed", never "yes".
+3. **Coverage:** Stedi coverage types (medical / dental / vision only) and programs (commercial, Medicare, Medicaid). Behavioral health and PT are not broken out by Stedi.
+4. **Transactions:** what works with no enrollment, what needs enrollment, and what is not supported.
+5. **Carve-outs:** behavioral health, PT/OT and dental from `carveouts.py`, a curated table where every row cites public sources and a last-verified date. Status is `yes` (carved out to a vendor), `partial` (vendor does utilization review only), `no` (in-house), or `unknown` (no source -- never a guess). Rows are state-scoped; a row for another state returns `unknown`.
+6. **Live check (`live=true`, optional):** scans the payer's own website (homepage plus up to 2 provider / behavioral-health pages) for known vendor names. Findings are returned as low-confidence leads and never change a status.
+
+**Source order:** Stedi Payer Network API when `STEDI_API_KEY` is set; otherwise (or if the API call fails) Stedi's public payer pages at `https://www.stedi.com/healthcare/network`. The `source` field says which was used. Public pages are fetched at most once per second with an identifying User-Agent and cached on disk in `payer_cache/` for 7 days (`PAYER_CACHE_TTL`, `PAYER_CACHE_DIR`).
+
+```bash
+curl -sS "http://127.0.0.1:8080/payer-profile?name=BlueCare%20Tennessee&state=TN"
+python cli.py payer-profile "Cigna" --state TN
+python cli.py payer-profile "Davis Vision" --state TN --live --json
+```
+
+The web UI has a **Payer Profile** tab (`/?tab=profile&name=Cigna&state=TN`).
+
+To add or update a carve-out, edit `ENTRIES` / `S` in `carveouts.py`: cite at least one public URL, set the states it applies to, and bump `LAST_VERIFIED`. Self-funded employer plans can still use a different vendor, so always confirm on the member's ID card.
+
+
+## Claim Status (batch 276/277 + root cause)
+
+A **Claim Status** tab, matching API endpoints and a CLI command check a stack of claims
+with Stedi's [Real-Time Claim Status API](https://www.stedi.com/docs/healthcare/api-reference/post-healthcare-claim-status)
+(X12 276/277). Every claim with a problem gets a plain-English **root cause** and a **recommended
+next step**.
+
+### Use it
+
+1. Start the app as usual (`start-mac.command` / `start-windows.bat`, or
+   `uvicorn app:app --host 127.0.0.1 --port 8080`) with `STEDI_API_KEY` set, then open the **Claim Status** tab.
+2. Download the template (**Template (XLSX)** or **Template (CSV)**), fill one row per claim, then upload it.
+   You can also upload **CMS-1500 (02/12) forms as PDFs or images** (see *Scanned claim forms* below), and you can
+   select or drop **several files at once** into one batch (PDF, PNG, JPG, TIFF, CSV, XLSX can be mixed).
+3. Review the parsed rows. Errors are shown per row and you can fix cells in place. Click **Check status**.
+4. Read the results: summary counts and dollars by bucket, filters (problems only, payer, bucket,
+   category, search), and one row per claim. Click a row to see every next step, flags, search attempts,
+   service lines and other matching claims.
+5. **Export XLSX** (Summary, Problems, All claims, Service lines) or **Export CSV**. **Re-run unresolved**
+   re-checks everything that isn't paid or finalized without problems. **Purge batch** deletes the batch's data.
+
+CLI:
+
+```bash
+python cli.py claim-status batch.csv -o results.xlsx        # live (needs STEDI_API_KEY)
+python cli.py claim-status batch.xlsx -o results.csv --concurrency 3
+python cli.py claim-status batch.csv --dry-run              # parse + validate only
+python cli.py claim-status demo.csv --mock -o demo.xlsx     # synthetic backend, never calls Stedi
+```
+
+The CLI prints counts, dollars and the problem list (row, account #, payer, status, root cause and next step).
+It saves the batch to local history unless you pass `--no-save`.
+
+### Template columns
+
+| Column | Notes |
+| --- | --- |
+| Payer Name / Payer ID | One is required. Keep leading zeros in payer IDs. Names are resolved via Stedi's payer search (cached). |
+| Billing NPI / Billing TIN / Billing ETIN | Billing NPI or TIN required. TIN is used for the third search attempt. |
+| Rendering NPI | Optional (sent as ServiceProvider on attempt 2). |
+| Member ID, Subscriber First/Last Name | Required, exactly as on the card. |
+| Subscriber DOB / Gender | DOB is required when the patient is the subscriber. Gender is M/F/U. |
+| Patient Is Subscriber | Y/Self/18 or N/Child/Spouse/Dependent. If N, fill Patient First/Last (and ideally DOB/Gender). |
+| DOS From / DOS To | MM/DD/YYYY or YYYY-MM-DD. No future dates. |
+| Billed Amount, Expected Amount | Billed is used for matching. Expected (optional) enables underpayment checks. |
+| Patient Account #, Payer Claim #, CPT Codes | Optional. Used to pick the right claim when the payer returns several. |
+
+Headers are matched loosely. For example, "Insured ID", "DOS", "Charges", "Relationship" and "ICN" all work.
+Up to 500 claims per batch.
+
+### How a claim is searched
+
+Stedi warns that sending too much information hurts matching, so each claim uses up to three attempts
+and records which one matched:
+
+1. **Base**: billing NPI, subscriber (plus dependent when the patient isn't the subscriber), DOS ±7 days (clamped to today).
+2. **Exact DOS + billed amount** (plus rendering NPI, and the payer claim # if the payer said "too many matches").
+3. **Billing TIN instead of NPI** (only when a TIN is given).
+
+Calls run with a concurrency limit (`CLAIM_STATUS_CONCURRENCY`, default 3). HTTP 429/5xx and timeouts are
+retried with exponential backoff (honoring Retry-After). If the Payer Network says a payer doesn't
+support claim status, the claim isn't sent.
+
+### What the statuses mean
+
+| Bucket | Category codes | Meaning |
+| --- | --- | --- |
+| Paid | F1, or F0/F3 with payment | Finalized with payment. Reconcile with the 835 ERA. |
+| Partially paid / underpaid | F1 with denied or $0 lines, or paid below Expected | Some lines unpaid or short-paid. Pull the ERA CARC/RARC codes. |
+| Denied / zero pay | F2, F4, F0 with $0 paid | Treated as a denial until the ERA says otherwise (CARC 1/2/3 means patient responsibility). |
+| Pending | P0, P1, P2, P5 | In adjudication. Flagged as a problem once more than 45 days past DOS. |
+| Info requested | P3, P4, R0–R17 | The payer is waiting on records or information. The status code says what. |
+| Acknowledged | A0, A1, A2, A5 | Received or accepted, not yet adjudicated. |
+| Rejected | A3, A6, A7, A8 | Never entered adjudication. Fix the field named by the status/entity code and submit as a new claim. |
+| Not found | A4, D0, status 35 | Checklist: payer ID, DOS, member ID, subscriber vs dependent, and 277CA acceptance. |
+| Multiple matches | more than one claim, or 485 | Picked by payer claim #, account # or amount when possible. |
+| Error | E0–E4, 484/689, 494/667, HTTP errors | E1/E2/484/689 are temporary (re-run later). 494/667 mean the payer doesn't support real-time status. |
+
+Cross-checks compare the payer's response with the claim and flag mismatches: subscriber/dependent
+relationship (for example, the claim says Self but the payer has the patient as a dependent), name,
+DOB, member ID, billed amount and payer claim #. "See remittance" (status 1) recommends pulling the 835.
+
+The rules live in `claim_status_rules/`:
+- `rules.json` holds the editable cause and fix guidance.
+- `x12_category_codes.json` and `x12_status_codes.json` hold the official X12 code lists (ECL 507/508, retrieved 2026-12-08).
+- `entity_codes.json` holds the entity codes.
+
+A test checks that every code in `rules.json` exists in the official lists.
+
+### PHI and storage
+
+- Batches are stored only in `claim_status_data/` (or `CLAIM_STATUS_DATA_DIR`). The folder is mode 700, each file is mode 600, and the folder is gitignored.
+- The API, UI and exports show patient initials and the last 4 digits of the member ID only. Names and DOBs stay in the local batch file, which is needed for re-runs. Purge a batch to delete it.
+- Raw 277 responses and X12 are never stored. Payer error text is scrubbed of the row's member ID, names and DOBs.
+- Logs contain only the batch ID, row number, payer ID, attempt number and status codes.
+
+### Scanned claim forms (OCR)
+
+Upload CMS-1500 (02/12) forms as PDF (one claim per page, any number of pages), PNG, JPG, TIFF, BMP or WebP.
+
+- **Text-layer PDFs** (printed from a portal) are read from the text layer. Image-only PDFs, scans and photos use Tesseract OCR.
+- The page is straightened (deskew), then registered to the form by finding about 30 printed label words (MEDICARE, RELATIONSHIP, TOTAL, ...)
+  and fitting a scale/offset. Each CMS-1500 box is then read from its own zone, so printed labels and rules don't pollute the values.
+  Values are read from red-dropout images, so the red form fades and the black print stays.
+- Fields read: payer name (mapped to a payer ID with the same payer lookup used for checks), insured ID (1a), patient (2, 3) and insured (4, 11a)
+  name/DOB/sex, relationship (6), billing NPI (33a), TIN (25), rendering NPI (24J), DOS from/to, CPT, charges (24F/28), account no. (26) and original ref. no. (22).
+- Every field is validated (NPI Luhn checksum, real dates, CPT pattern, dollar amounts, total = sum of lines) and gets a **confidence score**.
+  Low-confidence or failed fields are highlighted yellow (check) or red (very unsure) with the reason, and a payer name that is only a fuzzy match is flagged.
+- **Nothing read from a scan is ever sent automatically.** Each scanned row needs an explicit **Confirm** (editing a cell resets it, and
+  **Confirm all unflagged scanned rows** only confirms rows with no flagged fields). The server also rejects a batch that contains an unconfirmed scanned row.
+- Temporary page renders live in `claim_status_data/ocr_*` (mode 700) and are deleted as soon as each file is parsed. Extracted text is never logged.
+- Speed: roughly 2-5 seconds per page. Limits: 25 files per upload, 60 pages per file, 15 MB per file.
+- In mock mode **Load synthetic scanned forms** loads a 3-page fake scan (clean, bad NPI + fuzzy payer, skewed/noisy dependent claim) to try the flow.
+
+### Mock mode (demos, screenshots, training)
+
+`CLAIM_STATUS_MOCK=1 uvicorn app:app --port 8091` routes claim status and payer search to a synthetic,
+in-process backend, and **Load synthetic demo batch** fills one claim for every scenario. Stedi is never
+called in mock mode. In live mode, the synthetic demo member IDs are refused so they can't reach Stedi.
+
+### Limits
+
+- The payer only returns claims it has **accepted** into adjudication. Rejected claims (check the 277CA) and test claims won't be found. New claims can take 3–10 days to appear.
+- Payers vary: some don't return service lines, amounts or check numbers. Some return `E1` for bad requests, and some don't support real-time claim status at all (494/667).
+- Paid and allowed amounts here aren't a remittance. Use the 835 ERA for CARC/RARC adjustment codes.
+- Scanned-form reading targets the standard red CMS-1500 (02/12) layout. It does **not** read handwriting reliably, forms that are cut off, rotated more than a few degrees,
+  badly faded/photocopied, or non-standard layouts (those usually fail the layout check and every field is flagged, or the page is skipped with a note). It reads service line 1's rendering NPI
+  (24J), the first service line's DOS and the CPT codes of lines 1-6; a claim with several different DOS uses the first. Diagnosis codes, modifiers and units aren't sent to Stedi, so they aren't read.
+  Always compare flagged cells with the form; a scan can still be misread with a high score, so confirm only after a glance at the key IDs.

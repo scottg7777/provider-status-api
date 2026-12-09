@@ -7,3 +7,4 @@ test_api.py
 pytest.ini
 README.md
 *.png
+claim_status_data/

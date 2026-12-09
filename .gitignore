@@ -5,3 +5,5 @@ __pycache__/
 .coverage
 *.egg-info/
 .env
+payer_cache/
+claim_status_data/

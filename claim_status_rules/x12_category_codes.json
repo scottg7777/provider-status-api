@@ -1,0 +1,233 @@
+{
+ "_meta": {
+  "source": "https://x12.org/codes/claim-status-category-codes (ECL 507)",
+  "retrieved": "2026-12-08",
+  "note": "Official code descriptions. Do not edit by hand; refresh from the source."
+ },
+ "codes": {
+  "X0": {
+   "description": "Supplemental Messages",
+   "stopped": true
+  },
+  "A0": {
+   "description": "Acknowledgement/Forwarded-The claim/encounter has been forwarded to another entity.",
+   "stopped": false
+  },
+  "A1": {
+   "description": "Acknowledgement/Receipt-The claim/encounter has been received. This does not mean that the claim has been accepted for adjudication.",
+   "stopped": false
+  },
+  "A2": {
+   "description": "Acknowledgement/Acceptance into adjudication system-The claim/encounter has been accepted into the adjudication system.",
+   "stopped": false
+  },
+  "A3": {
+   "description": "Acknowledgement/Returned as unprocessable claim-The claim/encounter has been rejected and has not been entered into the adjudication system.",
+   "stopped": false
+  },
+  "A4": {
+   "description": "Acknowledgement/Not Found-The claim/encounter can not be found in the adjudication system.",
+   "stopped": false
+  },
+  "A5": {
+   "description": "Acknowledgement/Split Claim-The claim/encounter has been split upon acceptance into the adjudication system.",
+   "stopped": false
+  },
+  "A6": {
+   "description": "Acknowledgement/Rejected for Missing Information - The claim/encounter is missing the information specified in the Status details and has been rejected.",
+   "stopped": false
+  },
+  "A7": {
+   "description": "Acknowledgement/Rejected for Invalid Information - The claim/encounter has invalid information as specified in the Status details and has been rejected.",
+   "stopped": false
+  },
+  "A8": {
+   "description": "Acknowledgement/Rejected for relational field in error.",
+   "stopped": false
+  },
+  "DR01": {
+   "description": "Acknowledgement/Receipt - The claim/encounter has been received. This does not mean the claim has been accepted into the data reporting/processing system. Usage: Can only be used in the Data Reporting Acknowledgement Transaction.",
+   "stopped": false
+  },
+  "DR02": {
+   "description": "Acknowledgement/Acceptance into the data reporting/processing system - The claim/encounter has been accepted into the data reporting/processing system. Usage: Can only be used in the Data Reporting Acknowledgment Transaction.",
+   "stopped": false
+  },
+  "DR03": {
+   "description": "Acknowledgement/Returned as unprocessable claim - The claim/encounter has been rejected and has not been entered into the data reporting/processing system. Usage: Can only be used in the Data Reporting Acknowledgment Transaction.",
+   "stopped": false
+  },
+  "DR04": {
+   "description": "Acknowledgement/Not Found - The claim/encounter can not be found in the data reporting/processing system. Usage: Can only be used in the Data Reporting Acknowledgment Transaction.",
+   "stopped": false
+  },
+  "DR05": {
+   "description": "Acknowledgement/Rejected for Missing Information - The claim/encounter is missing the information specified in the Status details and has been rejected. Usage: Can only be used in the Data Reporting Acknowledgment Transaction.",
+   "stopped": false
+  },
+  "DR06": {
+   "description": "Acknowledgment/Rejected for invalid information - The claim/encounter has invalid information as specified in the Status details and has been rejected. Usage: Can only be used in the Data Reporting Acknowledgment Transaction.",
+   "stopped": false
+  },
+  "DR07": {
+   "description": "Acknowledgement/Rejected for relational field in error. Usage: Can only be used in the Data Reporting Acknowledgment Transaction.",
+   "stopped": false
+  },
+  "DR08": {
+   "description": "Acknowledgement/Warning - The claim/encounter has been accepted into the data reporting/processing system but has received a warning as specified in the Status details. Usage: Can only be used in the Data Reporting Acknowledgment Transaction.",
+   "stopped": false
+  },
+  "P0": {
+   "description": "Pending: Adjudication/Details-This is a generic message about a pended claim. A pended claim is one for which no remittance advice has been issued, or only part of the claim has been paid.",
+   "stopped": false
+  },
+  "P1": {
+   "description": "Pending/In Process-The claim or encounter is in the adjudication system.",
+   "stopped": false
+  },
+  "P2": {
+   "description": "Pending/Payer Review-The claim/encounter is suspended and is pending review (e.g. medical review, repricing, Third Party Administrator processing).",
+   "stopped": false
+  },
+  "P3": {
+   "description": "Pending/Provider Requested Information - The claim or encounter is waiting for information that has already been requested from the provider. (Usage: A Claim Status Code identifying the type of information requested, must be reported)",
+   "stopped": false
+  },
+  "P4": {
+   "description": "Pending/Patient Requested Information - The claim or encounter is waiting for information that has already been requested from the patient. (Usage: A status code identifying the type of information requested must be sent)",
+   "stopped": false
+  },
+  "P5": {
+   "description": "Pending/Payer Administrative/System hold",
+   "stopped": false
+  },
+  "F0": {
+   "description": "Finalized-The claim/encounter has completed the adjudication cycle and no more action will be taken.",
+   "stopped": false
+  },
+  "F1": {
+   "description": "Finalized/Payment-The claim/line has been paid.",
+   "stopped": false
+  },
+  "F2": {
+   "description": "Finalized/Denial-The claim/line has been denied.",
+   "stopped": false
+  },
+  "F3": {
+   "description": "Finalized/Revised - Adjudication information has been changed",
+   "stopped": false
+  },
+  "F3F": {
+   "description": "Finalized/Forwarded-The claim/encounter processing has been completed. Any applicable payment has been made and the claim/encounter has been forwarded to a subsequent entity as identified on the original claim or in this payer's records.",
+   "stopped": false
+  },
+  "F3N": {
+   "description": "Finalized/Not Forwarded-The claim/encounter processing has been completed. Any applicable payment has been made. The claim/encounter has NOT been forwarded to any subsequent entity identified on the original claim.",
+   "stopped": false
+  },
+  "F4": {
+   "description": "Finalized/Adjudication Complete - No payment forthcoming-The claim/encounter has been adjudicated and no further payment is forthcoming.",
+   "stopped": false
+  },
+  "F5": {
+   "description": "Finalized/Cannot Process",
+   "stopped": true
+  },
+  "R0": {
+   "description": "Requests for additional Information/General Requests-Requests that don't fall into other R-type categories.",
+   "stopped": false
+  },
+  "R1": {
+   "description": "Requests for additional Information/Entity Requests-Requests for information about specific entities (subscribers, patients, various providers).",
+   "stopped": false
+  },
+  "R3": {
+   "description": "Requests for additional Information/Claim/Line-Requests for information that could normally be submitted on a claim.",
+   "stopped": false
+  },
+  "R4": {
+   "description": "Requests for additional Information/Documentation-Requests for additional supporting documentation. Examples: certification, x-ray, notes.",
+   "stopped": false
+  },
+  "R5": {
+   "description": "Request for additional information/more specific detail-Additional information as a follow up to a previous request is needed. The original information was received but is inadequate. More specific/detailed information is requested.",
+   "stopped": false
+  },
+  "R6": {
+   "description": "Requests for additional information – Regulatory requirements",
+   "stopped": false
+  },
+  "R7": {
+   "description": "Requests for additional information – Confirm care is consistent with Health Plan policy coverage",
+   "stopped": false
+  },
+  "R8": {
+   "description": "Requests for additional information – Confirm care is consistent with health plan coverage exceptions",
+   "stopped": false
+  },
+  "R9": {
+   "description": "Requests for additional information – Determination of medical necessity",
+   "stopped": false
+  },
+  "R10": {
+   "description": "Requests for additional information – Support a filed grievance or appeal",
+   "stopped": false
+  },
+  "R11": {
+   "description": "Requests for additional information – Pre-payment review of claims",
+   "stopped": false
+  },
+  "R12": {
+   "description": "Requests for additional information – Clarification or justification of use for specified procedure code",
+   "stopped": false
+  },
+  "R13": {
+   "description": "Requests for additional information – Original documents submitted are not readable. Used only for subsequent request(s).",
+   "stopped": false
+  },
+  "R14": {
+   "description": "Requests for additional information – Original documents received are not what was requested. Used only for subsequent request(s).",
+   "stopped": false
+  },
+  "R15": {
+   "description": "Requests for additional information – Workers Compensation coverage determination.",
+   "stopped": false
+  },
+  "R16": {
+   "description": "Requests for additional information – Eligibility determination",
+   "stopped": false
+  },
+  "R17": {
+   "description": "Replacement of a Prior Request. Used to indicate that the current attachment request replaces a prior attachment request.",
+   "stopped": false
+  },
+  "RQ": {
+   "description": "General Questions (Yes/No Responses)-Questions that may be answered by a simple 'yes' or 'no'.",
+   "stopped": true
+  },
+  "E0": {
+   "description": "Response not possible - error on submitted request data",
+   "stopped": false
+  },
+  "E1": {
+   "description": "Response not possible - System Status",
+   "stopped": false
+  },
+  "E2": {
+   "description": "Information Holder is not responding; resubmit at a later time.",
+   "stopped": false
+  },
+  "E3": {
+   "description": "Correction required - relational fields in error.",
+   "stopped": false
+  },
+  "E4": {
+   "description": "Trading partner agreement specific requirement not met: Data correction required. (Usage: A status code identifying the type of information requested must be sent)",
+   "stopped": false
+  },
+  "D0": {
+   "description": "Data Search Unsuccessful - The payer is unable to return status on the requested claim(s) based on the submitted search criteria.",
+   "stopped": false
+  }
+ }
+}

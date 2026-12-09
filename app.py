@@ -32,6 +32,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+import httpx
+
 from clients.http_util import new_async_client
 from clients.npi_util import validate_npi
 from clients import stedi as stedi_client
@@ -45,9 +47,36 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from claim_status_api import mock_enabled
+
+    _mark_interrupted_batches()
     async with new_async_client() as client:
         app.state.http = client
-        yield
+        app.state.claim_tasks = {}
+        if mock_enabled():
+            # Mock mode: claim status + its payer search go to a synthetic in-process backend only.
+            from claim_status_mock import mock_transport
+
+            async with httpx.AsyncClient(transport=mock_transport()) as mock_client:
+                app.state.claim_http = mock_client
+                yield
+        else:
+            app.state.claim_http = client
+            yield
+
+
+def _mark_interrupted_batches() -> None:
+    """A restart stops in-flight runs; mark them so the UI offers Re-run unresolved."""
+    import claim_status_store
+
+    try:
+        for header in claim_status_store.list_batches():
+            if header.get("status") in {"running", "queued"}:
+                batch = claim_status_store.load(header["id"])
+                batch["status"] = "interrupted"
+                claim_status_store.save(batch)
+    except Exception:
+        pass
 
 
 app = FastAPI(
@@ -88,6 +117,10 @@ async def password_gate(request: Request, call_next):
     return await call_next(request)
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+from claim_status_api import router as claim_status_router  # noqa: E402
+
+app.include_router(claim_status_router)
 
 
 @app.exception_handler(RequestValidationError)
@@ -160,6 +193,30 @@ async def payers_search(
     except Exception as exc:  # httpx errors
         raise HTTPException(status_code=502, detail=f"Stedi payer search failed: {exc.__class__.__name__}") from exc
     return {"configured": True, "query": q, "results": [_payer_option(m) for m in matches]}
+
+
+@app.get("/payer-profile")
+async def payer_profile_endpoint(
+    request: Request,
+    name: str = Query(..., min_length=2, max_length=120, description="Payer or plan name, payer ID, or alias"),
+    state: str | None = Query(None, min_length=2, max_length=2, description="2-letter state to check coverage for"),
+    live: bool = Query(False, description="Also scan the payer's public website for carve-out vendor mentions (leads only)"),
+) -> dict[str, Any]:
+    """Payer profile: Stedi identity, payer vs line of business, states, coverage, transactions, BH/PT/dental carve-outs."""
+    from payer_profile import payer_profile
+
+    try:
+        return await payer_profile(request.app.state.http, name, state, live=live)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/payer-profile/carve-out-table")
+async def carve_out_table() -> dict[str, Any]:
+    """The curated, sourced carve-out reference table."""
+    import carveouts
+
+    return {"last_verified": carveouts.LAST_VERIFIED, "rows": carveouts.table_rows(), "note": carveouts.SELF_FUNDED_NOTE}
 
 
 @app.get("/eligibility-readiness/prefill")

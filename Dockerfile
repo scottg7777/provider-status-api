@@ -6,10 +6,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8080
 
+# OCR for scanned CMS-1500 forms: tesseract + poppler (pdftoppm/pdftotext)
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tesseract-ocr poppler-utils \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py service.py models.py cli.py ./
+COPY *.py ./
+COPY claim_status_rules ./claim_status_rules
 COPY clients ./clients
 COPY static ./static
 

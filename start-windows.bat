@@ -14,6 +14,7 @@ if not exist .venv (
   %PY% -m venv .venv
 )
 
+where tesseract >nul 2>nul || echo Note: scanned CMS-1500 forms need Tesseract OCR and Poppler. Install them (for example: winget install UB-Mannheim.TesseractOCR, and Poppler from https://github.com/oschwartz10612/poppler-windows) and add both to PATH. Text PDFs and CSV/XLSX work without them.
 call .venv\Scripts\activate.bat
 echo Checking dependencies...
 python -m pip install -q -r requirements.txt

@@ -1,0 +1,414 @@
+/* Claim Status tab: batch Stedi 276/277 checks with root causes. Plain JS, no build step. */
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const money = (v) => (v == null || v === "" ? "—" : Number(v).toLocaleString("en-US", { style: "currency", currency: "USD" }));
+  const st = { config: null, review: null, batch: null, poll: null, open: new Set(), filters: { problems: false, payer: "", bucket: "", category: "", q: "" } };
+
+  const BUCKET_KIND = {
+    paid: "good", finalized: "info", pending: "muted", acknowledged: "muted", partial: "warn", denied: "bad",
+    info_requested: "warn", rejected: "bad", not_found: "bad", multiple: "warn", error: "bad", invalid: "muted",
+  };
+  const REVIEW_COLS = [
+    ["payer_name", "Payer", 150], ["payer_id", "Payer ID", 80], ["billing_npi", "Billing NPI", 110], ["billing_tin", "TIN", 95],
+    ["rendering_npi", "Rendering NPI", 110], ["member_id", "Member ID", 120], ["subscriber_first_name", "Sub first", 100],
+    ["subscriber_last_name", "Sub last", 110], ["subscriber_dob", "Sub DOB", 105], ["subscriber_gender", "Sex", 44],
+    ["patient_is_subscriber", "Self?", 50], ["patient_first_name", "Pt first", 100], ["patient_last_name", "Pt last", 110],
+    ["patient_dob", "Pt DOB", 105], ["patient_gender", "Pt sex", 50], ["dos_from", "DOS from", 105], ["dos_to", "DOS to", 105],
+    ["billed_amount", "Billed", 80], ["expected_amount", "Expected", 80], ["patient_account_number", "Acct #", 100],
+    ["payer_claim_number", "Payer claim #", 120], ["cpt_codes", "CPT", 90],
+  ];
+
+  async function api(url, options) {
+    const res = await fetch(url, options);
+    const raw = await res.text();
+    let data = null;
+    try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
+    if (!res.ok) {
+      const d = data && (data.detail || data.message);
+      throw new Error(Array.isArray(d) ? d.map((x) => x.msg || x).join("; ") : d || `Request failed (${res.status})`);
+    }
+    return data;
+  }
+  function status(msg, kind) {
+    const el = $("cs-status");
+    el.hidden = !msg;
+    el.className = "status-line" + (kind ? " " + kind : "");
+    el.textContent = msg || "";
+  }
+  const badge = (label, kind) => `<span class="badge badge-${kind || "muted"}">${esc(label)}</span>`;
+
+  // ------------------------------------------------------------ config + upload
+  async function loadConfig() {
+    st.config = await api("/claim-status/config");
+    $("cs-mock-banner").hidden = !st.config.mock;
+    $("cs-demo").hidden = !st.config.mock;
+    $("cs-demo-scan").hidden = !st.config.mock || !st.config.ocr_available;
+    $("cs-mode").innerHTML = st.config.mock
+      ? badge("Mock mode – synthetic responses, Stedi is never called", "warn")
+      : st.config.stedi_configured ? badge("Live – Stedi connected", "good") : badge("Stedi API key not set", "bad");
+    $("cs-ocr-note").textContent = st.config.ocr_available
+      ? "CMS-1500 PDFs and scans/photos (PDF, PNG, JPG; several files at once) are read automatically – you confirm every claim before it is sent."
+      : "CMS-1500 PDFs with a text layer only – OCR for scans isn't installed (macOS: brew install tesseract poppler).";
+  }
+
+  async function uploadFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    const scans = files.some((f) => /\.(pdf|png|jpe?g|tiff?|bmp|webp)$/i.test(f.name));
+    status(scans ? `Reading ${files.length} file${files.length === 1 ? "" : "s"} (scans take a few seconds per page)…` : "Reading " + files[0].name + "…");
+    const fd = new FormData();
+    files.forEach((f) => fd.append("files", f));
+    try {
+      const parsed = await api("/claim-status/parse", { method: "POST", body: fd });
+      if (!$("cs-name").value) $("cs-name").value = files.length === 1 ? files[0].name.replace(/\.[^.]+$/, "") : `${files.length} files`;
+      showReview(parsed);
+      const flagged = parsed.rows.filter((r) => r.ocr && unreviewed(r).length).length;
+      let msg = `${parsed.count} claim(s) read – ${parsed.valid_count} ready, ${parsed.error_count} need fixes.`;
+      if (parsed.ocr_count) msg += ` ${parsed.ocr_count} read from scans/PDFs: ${flagged} with fields to check. Confirm each row before sending.`;
+      if (parsed.unmapped_columns && parsed.unmapped_columns.length) msg += ` Ignored columns: ${parsed.unmapped_columns.join(", ")}.`;
+      status(msg, parsed.error_count || flagged ? "" : "is-ok");
+    } catch (e) {
+      status(e.message, "is-error");
+    }
+  }
+
+  async function loadDemoScan() {
+    const res = await fetch("/claim-status/demo-scan.pdf");
+    if (!res.ok) { status("The synthetic scanned forms are only available in mock mode.", "is-error"); return; }
+    const blob = await res.blob();
+    $("cs-name").value = "Synthetic scanned forms";
+    await uploadFiles([new File([blob], "demo-scanned-cms1500.pdf", { type: "application/pdf" })]);
+  }
+
+  async function loadDemo() {
+    const res = await fetch("/claim-status/demo.csv");
+    if (!res.ok) { status("Demo batch is only available in mock mode.", "is-error"); return; }
+    const blob = await res.blob();
+    $("cs-name").value = "Synthetic demo batch";
+    await uploadFiles([new File([blob], "claim-status-demo.csv", { type: "text/csv" })]);
+  }
+
+  // ------------------------------------------------------------ review grid
+  function showReview(parsed) {
+    st.review = parsed;
+    $("cs-review").hidden = false;
+    renderReview();
+  }
+
+  const reviewedKeys = (r) => (r.ocr && r.ocr.reviewed) || [];
+  const unreviewed = (r) => (r.ocr ? (r.ocr.flagged || []).filter((k) => !reviewedKeys(r).includes(k)) : []);
+  const needsConfirm = (r) => !!(r.ocr && !r.ocr.confirmed);
+
+  function cellMeta(r, key) {
+    const f = r.ocr && r.ocr.fields && r.ocr.fields[key];
+    if (!f) return { cls: "", title: "" };
+    const reviewed = reviewedKeys(r).includes(key);
+    if (f.flagged && !reviewed) {
+      return { cls: f.confidence < 40 ? "cs-low cs-low-bad" : "cs-low", title: `Check this field (${f.confidence}% confidence)${f.reason ? ": " + f.reason : ""}` };
+    }
+    if (f.flagged && reviewed) return { cls: "cs-reviewed", title: "You edited this field" };
+    return { cls: "", title: `Read from the form (${f.confidence}% confidence)` };
+  }
+
+  function renderReview() {
+    const p = st.review;
+    const onlyErrors = $("cs-review-errors").checked;
+    const rows = p.rows.filter((r) => !onlyErrors || r.errors.length || unreviewed(r).length || needsConfirm(r));
+    const notes = (p.notes || []).map((n) => `<div class="callout">${esc(n)}</div>`).join("");
+    const hasOcr = p.rows.some((r) => r.ocr);
+    const head = REVIEW_COLS.map(([, label]) => `<th>${esc(label)}</th>`).join("");
+    const body = rows.map((r) => {
+      const idx = p.rows.indexOf(r);
+      const cells = REVIEW_COLS.map(([key, , w]) => {
+        const m = cellMeta(r, key);
+        return `<td><input class="${m.cls}" data-idx="${idx}" data-key="${key}" value="${esc(r.data[key])}" style="width:${w}px" autocomplete="off" spellcheck="false"${m.title ? ` title="${esc(m.title)}"` : ""}></td>`;
+      }).join("");
+      const flags = unreviewed(r);
+      const flagMsgs = flags.map((k) => {
+        const f = r.ocr.fields[k] || {};
+        const label = (REVIEW_COLS.find((c) => c[0] === k) || [k, k])[1];
+        return `<div class="cs-ocrflag">${esc(label)}: ${esc(f.reason || "low confidence")} (${f.confidence == null ? "?" : f.confidence}%)</div>`;
+      }).join("");
+      const msgs = r.errors.map((m) => `<div class="cs-err">${esc(m)}</div>`).join("") + (r.warnings || []).map((m) => `<div class="cs-warn">${esc(m)}</div>`).join("") + flagMsgs;
+      const ok = !r.errors.length && !flags.length && !needsConfirm(r);
+      let ocrCell = hasOcr ? "<td></td>" : "";
+      if (r.ocr) {
+        const where = r.ocr.file + (r.ocr.page > 1 || r.ocr.extractor === "OCR" ? " · p" + r.ocr.page : "");
+        const btn = r.ocr.confirmed
+          ? `<button type="button" class="btn btn-ghost btn-sm cs-confirm is-on" data-confirm="${idx}">✓ Confirmed</button>`
+          : `<button type="button" class="btn btn-primary btn-sm cs-confirm" data-confirm="${idx}">${flags.length ? `Confirm (${flags.length} flagged)` : "Confirm"}</button>`;
+        ocrCell = `<td class="cs-ocrcell"><div class="muted small">${esc(where)}</div>${btn}</td>`;
+      }
+      const cls = r.errors.length ? "cs-row-bad" : flags.length ? "cs-row-flag" : "";
+      const state = msgs || (ok ? badge("Ready", "good") : badge("Confirm to send", "warn"));
+      return `<tr class="${cls}"><td>${r.row}<br><button type="button" class="cs-x" data-remove="${idx}" title="Remove this row">✕</button></td>${ocrCell}<td class="cs-msgs">${state}</td>${cells}</tr>`;
+    }).join("");
+    $("cs-review-body").innerHTML = notes + `<div class="table-wrap cs-review-wrap"><table class="cs-review-table"><thead><tr><th>#</th>${hasOcr ? "<th>Scan</th>" : ""}<th>Check</th>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+    const pending = p.rows.filter(needsConfirm).length;
+    const valid = p.rows.filter((r) => !r.errors.length).length;
+    $("cs-submit").textContent = `Check status of ${valid} claim${valid === 1 ? "" : "s"}`;
+    $("cs-submit").disabled = !valid || pending > 0;
+    $("cs-submit").title = pending ? `${pending} scanned row(s) still need confirmation (or remove them)` : "";
+    $("cs-confirm-all").hidden = !hasOcr;
+    $("cs-confirm-all").disabled = !p.rows.some((r) => needsConfirm(r) && !r.errors.length && !unreviewed(r).length);
+    $("cs-review-count").textContent = `${p.rows.length} rows · ${valid} ready` + (pending ? ` · ${pending} awaiting your confirmation` : "") + ` · ${p.rows.length - valid} need fixes`;
+    $("cs-review-body").querySelectorAll("input[data-key]").forEach((inp) => inp.addEventListener("change", () => {
+      const r = st.review.rows[Number(inp.dataset.idx)];
+      r.data[inp.dataset.key] = inp.value;
+      if (r.ocr) {
+        r.ocr.reviewed = Array.from(new Set([...(r.ocr.reviewed || []), inp.dataset.key]));
+        r.ocr.confirmed = false; // an edit needs a fresh confirmation
+      }
+      st.review.dirty = true;
+      renderReview();
+    }));
+    $("cs-review-body").querySelectorAll("button[data-confirm]").forEach((btn) => btn.addEventListener("click", () => {
+      const r = st.review.rows[Number(btn.dataset.confirm)];
+      r.ocr.confirmed = !r.ocr.confirmed;
+      renderReview();
+    }));
+    $("cs-review-body").querySelectorAll("button[data-remove]").forEach((btn) => btn.addEventListener("click", () => {
+      st.review.rows.splice(Number(btn.dataset.remove), 1);
+      st.review.rows.forEach((r, i) => { r.row = i + 1; });
+      st.review.count = st.review.rows.length;
+      renderReview();
+    }));
+  }
+
+  function confirmAllClean() {
+    let n = 0;
+    st.review.rows.forEach((r) => {
+      if (needsConfirm(r) && !r.errors.length && !unreviewed(r).length) { r.ocr.confirmed = true; n += 1; }
+    });
+    renderReview();
+    status(`${n} row(s) with no flagged fields confirmed. Rows with flagged fields still need your check.`, "is-ok");
+  }
+
+  async function revalidate() {
+    const res = await api("/claim-status/validate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rows: st.review.rows }) });
+    st.review.rows = res.rows;
+    st.review.dirty = false;
+    renderReview();
+    return res;
+  }
+
+  async function submitBatch() {
+    try {
+      $("cs-submit").disabled = true;
+      await revalidate();
+      const valid = st.review.rows.filter((r) => !r.errors.length).length;
+      if (!valid) { status("No rows are ready to send.", "is-error"); return; }
+      const b = await api("/claim-status/batch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: $("cs-name").value, rows: st.review.rows }) });
+      status(`Batch started – checking ${valid} claim(s).`, "is-ok");
+      st.review = null;
+      $("cs-review").hidden = true;
+      $("cs-review-body").innerHTML = "";
+      openBatch(b.id);
+    } catch (e) {
+      status(e.message, "is-error");
+    } finally {
+      $("cs-submit").disabled = false;
+    }
+  }
+
+  // ------------------------------------------------------------ results
+  async function openBatch(id) {
+    clearTimeout(st.poll);
+    try {
+      const b = await api("/claim-status/batch/" + encodeURIComponent(id));
+      st.batch = b;
+      renderBatch();
+      const url = new URL(window.location.href);
+      url.searchParams.set("tab", "claims");
+      url.searchParams.set("batch", id);
+      history.replaceState(null, "", url);
+      if (b.status === "running" || b.status === "queued") st.poll = setTimeout(() => openBatch(id), 1500);
+      else loadHistory();
+    } catch (e) {
+      status(e.message, "is-error");
+    }
+  }
+
+  function filtered() {
+    const f = st.filters;
+    const q = f.q.trim().toLowerCase();
+    return (st.batch.results || []).filter((r) =>
+      (!f.problems || r.problem) && (!f.payer || (r.payer_name || r.payer_id) === f.payer) && (!f.bucket || r.bucket === f.bucket) &&
+      (!f.category || r.category === f.category) &&
+      (!q || [r.patient_account_number, r.payer_claim_number, r.member_masked, r.patient_initials, r.check_number, r.root_cause].some((v) => String(v || "").toLowerCase().includes(q))));
+  }
+
+  function renderBatch() {
+    const b = st.batch;
+    const s = b.summary || { totals: { count: 0, problems: 0, billed: 0, paid: 0, open: 0 }, buckets: [], payers: [] };
+    const t = s.totals;
+    const running = b.status === "running" || b.status === "queued";
+    const pct = b.progress && b.progress.total ? Math.round((100 * b.progress.done) / b.progress.total) : 100;
+    const results = b.results || [];
+    const opts = (vals, cur) => vals.map((v) => `<option value="${esc(v[0])}" ${v[0] === cur ? "selected" : ""}>${esc(v[1])}</option>`).join("");
+    const payers = [...new Set(results.map((r) => r.payer_name || r.payer_id).filter(Boolean))].sort();
+    const cats = [...new Set(results.map((r) => r.category).filter(Boolean))].sort();
+    const bucketRows = s.buckets.map((x) => `<tr class="cs-bucket-row" data-bucket="${esc(x.bucket)}"><td>${badge(x.label, BUCKET_KIND[x.bucket])}</td><td class="num">${x.count}</td><td class="num">${x.problems}</td><td class="num">${money(x.billed)}</td><td class="num">${money(x.paid)}</td><td class="num">${money(x.open)}</td></tr>`).join("");
+    const rows = filtered();
+    const body = rows.map((r) => resultRow(r)).join("") || `<tr><td colspan="16" class="muted">No claims match these filters.</td></tr>`;
+    $("cs-results").innerHTML = `
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>${esc(b.name || b.id)}</h2>
+            <p class="muted">${esc(b.id)} · ${b.mode === "mock" ? badge("MOCK – synthetic", "warn") : badge("Live", "navy")} · ${esc(b.status)}${b.runs > 1 ? " · run " + b.runs : ""} · created ${esc(new Date(b.created_at).toLocaleString())}</p>
+          </div>
+          <div class="cs-actions">
+            <a class="btn btn-ghost btn-sm" href="/claim-status/batch/${encodeURIComponent(b.id)}/export?format=xlsx">Export XLSX</a>
+            <a class="btn btn-ghost btn-sm" href="/claim-status/batch/${encodeURIComponent(b.id)}/export?format=csv">Export CSV</a>
+            <button type="button" class="btn btn-ghost btn-sm" id="cs-rerun" ${running ? "disabled" : ""}>Re-run unresolved</button>
+            <button type="button" class="btn btn-ghost btn-sm cs-danger" id="cs-purge" ${running ? "disabled" : ""}>Purge batch</button>
+          </div>
+        </div>
+        ${running ? `<div class="cs-progress"><div style="width:${pct}%"></div></div><p class="muted">Checked ${b.progress.done} of ${b.progress.total}…</p>` : ""}
+        <div class="cs-overview"><div class="cs-kpis">
+          <div class="kpi"><span class="label">Claims</span><span class="value">${t.count}</span></div>
+          <div class="kpi"><span class="label">With problems</span><span class="value cs-bad">${t.problems}</span></div>
+          <div class="kpi"><span class="label">Billed</span><span class="value">${money(t.billed)}</span></div>
+          <div class="kpi"><span class="label">Paid</span><span class="value cs-good">${money(t.paid)}</span></div>
+          <div class="kpi"><span class="label">Open / at risk</span><span class="value cs-warn">${money(t.open)}</span><span class="hint">billed − paid on unresolved claims</span></div>
+        </div>
+        <div class="table-wrap"><table class="cs-buckets"><thead><tr><th>Bucket</th><th class="num">Claims</th><th class="num">Problems</th><th class="num">Billed</th><th class="num">Paid</th><th class="num">Open</th></tr></thead><tbody>${bucketRows}</tbody></table></div></div>
+      </div>
+      <div class="card">
+        <div class="filter-bar cs-filters">
+          <label class="cs-check"><input type="checkbox" id="cs-f-problems" ${st.filters.problems ? "checked" : ""}> Problems only</label>
+          <select id="cs-f-payer"><option value="">All payers</option>${opts(payers.map((p) => [p, p]), st.filters.payer)}</select>
+          <select id="cs-f-bucket"><option value="">All buckets</option>${opts(s.buckets.map((x) => [x.bucket, x.label]), st.filters.bucket)}</select>
+          <select id="cs-f-cat"><option value="">All categories</option>${opts(cats.map((c) => [c, c]), st.filters.category)}</select>
+          <input id="cs-f-q" placeholder="Search account #, payer claim #, check #, root cause" value="${esc(st.filters.q)}">
+          <span class="muted">${rows.length} of ${results.length}</span>
+        </div>
+        <div class="table-wrap"><table class="cs-table">
+          <thead><tr><th>#</th><th></th><th>Payer</th><th>Patient</th><th>DOS</th><th>Acct #</th><th>Status</th><th>Effective</th><th class="num">Billed</th><th class="num">Paid</th><th>Paid date</th><th>Check/EFT #</th><th>Payer claim #</th><th>Root cause</th><th>Recommended action</th><th>Matched on</th></tr></thead>
+          <tbody>${body}</tbody>
+        </table></div>
+      </div>`;
+    bindResults();
+  }
+
+  function resultRow(r) {
+    const catShort = (r.category_description || "").split(/-(?=[A-Z])| - /)[0];
+    const plain = [catShort, r.status_description].filter(Boolean).join(" — ");
+    const code = [r.category, r.status_code].filter(Boolean).join(" / ");
+    const open = st.open.has(r.row);
+    const flags = (r.flags || []).map((f) => `<span class="cs-flag" title="${esc(f.detail)}">${esc(f.code.replace(/_/g, " ").toLowerCase())}</span>`).join("");
+    const main = `<tr class="cs-row ${r.problem ? "is-problem" : ""}" data-row="${r.row}">
+      <td>${r.row}</td>
+      <td>${r.problem ? badge("Problem", "bad") : badge("OK", "good")}<div>${badge(r.bucket_label || r.bucket, BUCKET_KIND[r.bucket])}</div></td>
+      <td>${esc(r.payer_name || r.payer_id || "—")}<div class="muted small">${esc(r.payer_id || "")}</div></td>
+      <td>${esc(r.patient_initials)} <span class="muted small">${esc(r.member_masked)}</span><div class="muted small">${esc(r.relationship || "")}</div></td>
+      <td class="nowrap">${esc(r.dos_from || "")}${r.dos_to && r.dos_to !== r.dos_from ? "<br>" + esc(r.dos_to) : ""}</td>
+      <td>${esc(r.patient_account_number || "—")}</td>
+      <td class="cs-status-cell">${code ? `<strong>${esc(code)}</strong>${r.entity ? ` <span class="muted small">(${esc(r.entity)})</span>` : ""}<div class="small">${esc(plain)}</div>` : `<span class="small">${esc(r.status_description || "")}</span>`}</td>
+      <td class="nowrap">${esc(r.effective_date || "—")}</td>
+      <td class="num">${money(r.billed != null ? r.billed : r.billed_input)}</td>
+      <td class="num">${money(r.paid)}</td>
+      <td class="nowrap">${esc(r.paid_date || "—")}</td>
+      <td>${esc(r.check_number || "—")}</td>
+      <td>${esc(r.payer_claim_number || "—")}</td>
+      <td class="cs-cause">${esc(r.root_cause || "")}<div>${flags}</div></td>
+      <td class="cs-cause">${esc(r.recommended_action || "")}</td>
+      <td class="small">${esc(r.matched_attempt || (r.attempts && r.attempts.length ? "no match" : "—"))}</td>
+    </tr>`;
+    return main + (open ? detailRow(r) : "");
+  }
+
+  function detailRow(r) {
+    const actions = (r.actions || []).map((a) => `<li>${esc(a)}</li>`).join("");
+    const flags = (r.flags || []).map((f) => `<li><strong>${esc(f.code)}</strong>: ${esc(f.detail)}</li>`).join("");
+    const attempts = (r.attempts || []).map((a) => `<li>${esc(a.label)} → ${esc(a.outcome)}${a.categories && a.categories.length ? " (" + esc(a.categories.join(",")) + (a.status_codes && a.status_codes.length ? " / " + esc(a.status_codes.join(",")) : "") + ")" : ""}${a.http_status ? " HTTP " + esc(a.http_status) : ""}</li>`).join("");
+    const lines = (r.service_lines || []).map((l) => {
+      const s = (l.statuses || [])[0] || {};
+      return `<tr><td>${esc(l.procedure || "")}${l.modifiers && l.modifiers.length ? "-" + esc(l.modifiers.join(",")) : ""}</td><td class="num">${money(l.billed)}</td><td class="num">${money(l.paid)}</td><td>${esc([s.category, s.status_code].filter(Boolean).join(" / "))}</td><td>${esc([s.category_description, s.status_description].filter(Boolean).join(" — "))}</td></tr>`;
+    }).join("");
+    const others = (r.other_claims || []).map((c) => `<li>${esc(c.payer_claim_number || "?")}: ${esc([c.category, c.status_code].filter(Boolean).join("/"))} ${esc(c.status_description || "")} – billed ${money(c.billed)}, paid ${money(c.paid)}</li>`).join("");
+    const errs = (r.payer_errors || []).map((e) => `<li>${esc(e.code)} ${esc(e.value || e.description || "")} ${e.followup_action ? "– " + esc(e.followup_action) : ""}</li>`).join("");
+    return `<tr class="cs-detail"><td></td><td colspan="15"><div class="cs-detail-grid">
+      <div><h4>Next steps</h4><ol>${actions || "<li>None</li>"}</ol></div>
+      <div><h4>Flags</h4><ul>${flags || "<li>None</li>"}</ul><h4>Search attempts</h4><ul>${attempts || "<li>Not sent</li>"}</ul>${errs ? "<h4>Payer errors</h4><ul>" + errs + "</ul>" : ""}</div>
+      <div>${lines ? `<h4>Service lines</h4><table class="cs-lines"><thead><tr><th>CPT</th><th class="num">Billed</th><th class="num">Paid</th><th>Status</th><th></th></tr></thead><tbody>${lines}</tbody></table>` : ""}${others ? "<h4>Other matching claims</h4><ul>" + others + "</ul>" : ""}
+      ${r.check_issue_date ? `<p class="small">Check/EFT date: ${esc(r.check_issue_date)}</p>` : ""}${r.stedi_check_id ? `<p class="small muted">Stedi check ID: ${esc(r.stedi_check_id)}</p>` : ""}</div>
+    </div></td></tr>`;
+  }
+
+  function bindResults() {
+    const f = st.filters;
+    $("cs-f-problems").addEventListener("change", (e) => { f.problems = e.target.checked; renderBatch(); });
+    $("cs-f-payer").addEventListener("change", (e) => { f.payer = e.target.value; renderBatch(); });
+    $("cs-f-bucket").addEventListener("change", (e) => { f.bucket = e.target.value; renderBatch(); });
+    $("cs-f-cat").addEventListener("change", (e) => { f.category = e.target.value; renderBatch(); });
+    $("cs-f-q").addEventListener("change", (e) => { f.q = e.target.value; renderBatch(); });
+    document.querySelectorAll(".cs-bucket-row").forEach((tr) => tr.addEventListener("click", () => { f.bucket = f.bucket === tr.dataset.bucket ? "" : tr.dataset.bucket; renderBatch(); }));
+    document.querySelectorAll(".cs-row").forEach((tr) => tr.addEventListener("click", () => {
+      const n = Number(tr.dataset.row);
+      if (st.open.has(n)) st.open.delete(n); else st.open.add(n);
+      renderBatch();
+    }));
+    $("cs-rerun").addEventListener("click", async () => {
+      try {
+        const res = await api(`/claim-status/batch/${encodeURIComponent(st.batch.id)}/rerun`, { method: "POST" });
+        status(res.rerun_count ? `Re-running ${res.rerun_count} unresolved claim(s).` : res.message, "is-ok");
+        openBatch(st.batch.id);
+      } catch (e) { status(e.message, "is-error"); }
+    });
+    $("cs-purge").addEventListener("click", async () => {
+      if (!confirm("Delete this batch and all its saved claim data from this computer? This can't be undone.")) return;
+      try {
+        await api(`/claim-status/batch/${encodeURIComponent(st.batch.id)}`, { method: "DELETE" });
+        status("Batch purged.", "is-ok");
+        st.batch = null;
+        $("cs-results").innerHTML = "";
+        const url = new URL(window.location.href);
+        url.searchParams.delete("batch");
+        history.replaceState(null, "", url);
+        loadHistory();
+      } catch (e) { status(e.message, "is-error"); }
+    });
+  }
+
+  // ------------------------------------------------------------ history
+  async function loadHistory() {
+    try {
+      const { batches } = await api("/claim-status/batches");
+      $("cs-history").innerHTML = batches.length ? `<div class="table-wrap"><table><thead><tr><th>Batch</th><th>Created</th><th>Mode</th><th>Status</th><th class="num">Claims</th><th class="num">Problems</th><th class="num">Open</th><th></th></tr></thead><tbody>${
+        batches.map((b) => `<tr><td>${esc(b.name)}<div class="muted small">${esc(b.id)}</div></td><td>${esc(new Date(b.created_at).toLocaleString())}</td><td>${b.mode === "mock" ? badge("mock", "warn") : badge("live", "navy")}</td><td>${esc(b.status)}</td><td class="num">${b.totals ? b.totals.count : "—"}</td><td class="num">${b.totals ? b.totals.problems : "—"}</td><td class="num">${b.totals ? money(b.totals.open) : "—"}</td><td><button type="button" class="btn btn-ghost btn-sm" data-open="${esc(b.id)}">Open</button></td></tr>`).join("")
+      }</tbody></table></div>` : `<p class="muted">No saved batches yet.</p>`;
+      document.querySelectorAll("[data-open]").forEach((btn) => btn.addEventListener("click", () => openBatch(btn.dataset.open)));
+    } catch (e) {
+      $("cs-history").innerHTML = `<p class="muted">${esc(e.message)}</p>`;
+    }
+  }
+
+  async function init() {
+    if (!$("panel-claims")) return;
+    $("cs-file").addEventListener("change", (e) => { uploadFiles(e.target.files); e.target.value = ""; });
+    $("cs-confirm-all").addEventListener("click", confirmAllClean);
+    $("cs-demo").addEventListener("click", loadDemo);
+    $("cs-demo-scan").addEventListener("click", loadDemoScan);
+    $("cs-revalidate").addEventListener("click", () => revalidate().then((r) => status(`${r.valid_count} of ${r.count} rows ready.`, "is-ok")).catch((e) => status(e.message, "is-error")));
+    $("cs-submit").addEventListener("click", submitBatch);
+    $("cs-review-errors").addEventListener("change", renderReview);
+    $("cs-cancel").addEventListener("click", () => { st.review = null; $("cs-review").hidden = true; status(""); });
+    const drop = $("cs-drop");
+    ["dragover", "dragenter"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("is-over"); }));
+    ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("is-over"); }));
+    drop.addEventListener("drop", (e) => uploadFiles(e.dataTransfer.files));
+    try { await loadConfig(); } catch (e) { status(e.message, "is-error"); }
+    loadHistory();
+    const qs = new URLSearchParams(window.location.search);
+    if (qs.get("tab") === "claims" && qs.get("batch")) {
+      if (qs.get("problems") === "1") st.filters.problems = true;
+      (qs.get("open") || "").split(",").filter(Boolean).forEach((n) => st.open.add(Number(n)));
+      openBatch(qs.get("batch"));
+    }
+  }
+  document.addEventListener("DOMContentLoaded", init);
+})();

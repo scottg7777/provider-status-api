@@ -455,3 +455,69 @@ tr:hover td { background: #f8fbfb; }
 .check-grid .check strong { display: block; color: var(--navy); margin-bottom: 4px; }
 @media (max-width: 900px) { .form-grid.find-grid { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 640px) { .form-grid.find-grid { grid-template-columns: 1fr; } }
+
+
+/* ---------- Claim Status tab ---------- */
+.cs-mock-banner { margin-bottom: 14px; background: var(--warn-bg); border-color: #fed7aa; color: var(--warn); }
+.cs-drop { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 14px; border: 1.5px dashed var(--line); border-radius: 12px; background: var(--surface); }
+.cs-drop.is-over { border-color: var(--teal); background: var(--teal-soft); }
+.cs-spacer { flex: 1; }
+.cs-name-field { flex: 0 1 420px; }
+.cs-check { display: inline-flex; gap: 6px; align-items: center; font-size: 0.88rem; white-space: nowrap; }
+.small { font-size: 0.8rem; }
+.nowrap { white-space: nowrap; }
+.num { text-align: right; white-space: nowrap; }
+.cs-review-wrap { max-height: 520px; overflow: auto; }
+.cs-review-table input { border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; font: inherit; font-size: 0.82rem; }
+.cs-review-table td, .cs-review-table th { padding: 4px 6px; vertical-align: top; }
+.cs-row-bad { background: #fff7f7; }
+.cs-msgs { min-width: 220px; max-width: 280px; }
+.cs-err { color: var(--bad); font-size: 0.8rem; }
+.cs-warn { color: var(--warn); font-size: 0.8rem; }
+.cs-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.cs-danger { color: var(--bad); }
+.cs-progress { height: 8px; border-radius: 999px; background: var(--muted-bg); overflow: hidden; margin: 6px 0; }
+.cs-progress div { height: 100%; background: var(--teal); transition: width 0.4s; }
+.cs-kpis { margin: 8px 0 14px; }
+.cs-bad { color: var(--bad) !important; }
+.cs-good { color: var(--good) !important; }
+.cs-warn.value, .value.cs-warn { color: var(--warn) !important; font-size: 1.02rem; }
+.cs-buckets { width: auto; min-width: 560px; }
+.cs-bucket-row { cursor: pointer; }
+.cs-bucket-row:hover { background: var(--teal-soft); }
+.cs-filters { flex-wrap: wrap; }
+.cs-filters select { width: auto; }
+.cs-table { font-size: 0.84rem; }
+.cs-table td { vertical-align: top; }
+.cs-row { cursor: pointer; }
+.cs-row:hover { background: #f6fbfb; }
+.cs-row.is-problem td:first-child { box-shadow: inset 3px 0 0 var(--bad); }
+.cs-status-cell { min-width: 200px; max-width: 260px; }
+.cs-cause { min-width: 240px; max-width: 340px; }
+.cs-flag { display: inline-block; margin: 4px 4px 0 0; padding: 1px 7px; border-radius: 999px; background: var(--muted-bg); color: #374151; font-size: 0.72rem; text-transform: capitalize; }
+.cs-detail td { background: #f8fafb; }
+.cs-detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; padding: 6px 0; }
+.cs-detail-grid h4 { margin: 4px 0 6px; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.cs-detail-grid ol, .cs-detail-grid ul { margin: 0 0 8px; padding-left: 18px; }
+.cs-lines { font-size: 0.8rem; }
+#panel-claims [hidden] { display: none !important; }
+.app-shell:has(#panel-claims:not([hidden])) { max-width: 1720px; }
+.cs-overview { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 18px; align-items: start; margin-top: 8px; }
+.cs-overview .cs-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0; }
+.cs-overview .cs-buckets { width: 100%; min-width: 0; }
+.cs-overview .cs-buckets td, .cs-overview .cs-buckets th { padding: 5px 8px; }
+@media (max-width: 1000px) { .cs-overview { grid-template-columns: 1fr; } }
+.cs-status-cell { min-width: 170px; max-width: 210px; }
+.cs-cause { min-width: 220px; max-width: 300px; }
+.cs-table td, .cs-table th { padding: 7px 8px; }
+
+/* OCR review: low-confidence cells are highlighted until the biller edits or confirms them */
+.cs-review-table input.cs-low { background: #fff6d6; border-color: #e0a100; box-shadow: 0 0 0 1px #e0a10066; }
+.cs-review-table input.cs-low-bad { background: #ffe3e3; border-color: #d33a3a; box-shadow: 0 0 0 1px #d33a3a66; }
+.cs-review-table input.cs-reviewed { background: #eaf7ee; border-color: #3f9b5f; }
+.cs-row-flag { background: #fffdf3; }
+.cs-ocrflag { color: #8a5a00; font-size: 0.78rem; }
+.cs-ocrcell { min-width: 120px; }
+.cs-confirm.is-on { border-color: #3f9b5f; color: #2a7a46; }
+.cs-x { border: 0; background: none; color: #999; cursor: pointer; font-size: 0.8rem; padding: 2px 0; }
+.cs-x:hover { color: #d33a3a; }

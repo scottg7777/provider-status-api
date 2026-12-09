@@ -1,0 +1,852 @@
+{
+ "_meta": {
+  "version": "2026-12-08",
+  "sources": [
+   "https://www.stedi.com/docs/healthcare/claim-status-codes (Interpret claim status: category/status/entity next steps)",
+   "https://www.stedi.com/docs/healthcare/api-reference/post-healthcare-claim-status",
+   "https://x12.org/codes/claim-status-category-codes (ECL 507)",
+   "https://x12.org/codes/claim-status-codes (ECL 508)"
+  ],
+  "note": "Plain-English cause/fix guidance keyed by official codes. Official code descriptions live in x12_*.json; this file only adds interpretation. Edit freely to tune guidance; codes must exist in the official lists (a test enforces this)."
+ },
+ "buckets": {
+  "paid": {
+   "label": "Paid",
+   "problem": false,
+   "open": false,
+   "order": 1
+  },
+  "partial": {
+   "label": "Partially paid / underpaid",
+   "problem": true,
+   "open": true,
+   "order": 2
+  },
+  "denied": {
+   "label": "Denied / zero pay",
+   "problem": true,
+   "open": true,
+   "order": 3
+  },
+  "finalized": {
+   "label": "Finalized (see ERA)",
+   "problem": false,
+   "open": false,
+   "order": 4
+  },
+  "pending": {
+   "label": "Pending",
+   "problem": false,
+   "open": true,
+   "order": 5
+  },
+  "info_requested": {
+   "label": "Info requested",
+   "problem": true,
+   "open": true,
+   "order": 6
+  },
+  "acknowledged": {
+   "label": "Acknowledged / in process",
+   "problem": false,
+   "open": true,
+   "order": 7
+  },
+  "rejected": {
+   "label": "Rejected",
+   "problem": true,
+   "open": true,
+   "order": 8
+  },
+  "not_found": {
+   "label": "Not found",
+   "problem": true,
+   "open": true,
+   "order": 9
+  },
+  "multiple": {
+   "label": "Multiple matches",
+   "problem": true,
+   "open": true,
+   "order": 10
+  },
+  "error": {
+   "label": "Error / payer unavailable",
+   "problem": true,
+   "open": true,
+   "order": 11
+  },
+  "invalid": {
+   "label": "Not checked (input error)",
+   "problem": true,
+   "open": true,
+   "order": 12
+  }
+ },
+ "categories": {
+  "A0": {
+   "bucket": "acknowledged",
+   "problem": false,
+   "cause": "The claim was forwarded to another entity (for example a crossover or a delegated plan).",
+   "action": "Confirm which entity now has the claim and check status there if this payer stays silent."
+  },
+  "A1": {
+   "bucket": "acknowledged",
+   "problem": false,
+   "cause": "The payer received the claim but has not yet accepted it into adjudication.",
+   "action": "Wait and re-check in 7-10 days. If it stays at A1, confirm the 277CA showed no rejection."
+  },
+  "A2": {
+   "bucket": "acknowledged",
+   "problem": false,
+   "cause": "The claim was accepted into the payer's adjudication system.",
+   "action": "No action. Re-check after the payer's normal processing time (typically 14-30 days)."
+  },
+  "A3": {
+   "bucket": "rejected",
+   "problem": true,
+   "cause": "The payer returned the claim as unprocessable. It never entered adjudication, so it is not on file for payment.",
+   "action": "Use the status code and entity to find the field, correct the claim and submit it as a NEW claim (frequency 1), not a replacement."
+  },
+  "A4": {
+   "bucket": "not_found",
+   "problem": true,
+   "cause": "The payer has no matching claim in its adjudication system.",
+   "action": "Work the not-found checklist: payer ID, dates of service, member ID, subscriber/dependent setup, and whether the claim was ever accepted (277CA)."
+  },
+  "A5": {
+   "bucket": "acknowledged",
+   "problem": false,
+   "cause": "The payer split the claim when it accepted it.",
+   "action": "Expect more than one payer claim number and remittance. Track each part."
+  },
+  "A6": {
+   "bucket": "rejected",
+   "problem": true,
+   "cause": "Rejected for missing information.",
+   "action": "Add the missing field named by the status code/entity, then resubmit as a new claim."
+  },
+  "A7": {
+   "bucket": "rejected",
+   "problem": true,
+   "cause": "Rejected for invalid information.",
+   "action": "Correct the field named by the status code/entity, then resubmit as a new claim."
+  },
+  "A8": {
+   "bucket": "rejected",
+   "problem": true,
+   "cause": "Rejected because two or more fields conflict with each other (relational error).",
+   "action": "Check the fields named by the status code(s) against each other (for example DOS vs. DOB, gender vs. diagnosis), correct and resubmit."
+  },
+  "D0": {
+   "bucket": "not_found",
+   "problem": true,
+   "cause": "The payer could not find a claim matching the search criteria.",
+   "action": "Work the not-found checklist: payer ID, dates of service, member ID, subscriber/dependent setup, and whether the claim was ever accepted (277CA)."
+  },
+  "E0": {
+   "bucket": "error",
+   "problem": true,
+   "cause": "The payer could not respond because the request data had an error.",
+   "action": "Check the identifiers sent (NPI/TIN, member ID, DOB, gender, dates) and re-run. Do not resubmit the claim."
+  },
+  "E1": {
+   "bucket": "error",
+   "problem": true,
+   "cause": "The payer's system could not respond (system status).",
+   "action": "Retry later. If it keeps failing, the request may be malformed for this payer - verify the payer ID and identifiers."
+  },
+  "E2": {
+   "bucket": "error",
+   "problem": true,
+   "cause": "The payer is not responding.",
+   "action": "Retry later (a few hours). This is not a problem with the claim."
+  },
+  "E3": {
+   "bucket": "error",
+   "problem": true,
+   "cause": "Relational fields in the request conflict.",
+   "action": "Fix the conflicting request fields named by the status code and re-run."
+  },
+  "E4": {
+   "bucket": "error",
+   "problem": true,
+   "cause": "A trading-partner-specific requirement was not met; the payer needs a data correction.",
+   "action": "Use the status code to see which data the payer requires (often the service date or a payer-specific identifier), add it and re-run."
+  },
+  "F0": {
+   "bucket": "finalized",
+   "problem": false,
+   "cause": "Adjudication is complete.",
+   "action": "Stop checking. Reconcile against the 835 ERA / EOB."
+  },
+  "F1": {
+   "bucket": "paid",
+   "problem": false,
+   "cause": "The claim/line was paid.",
+   "action": "Post payment from the 835 ERA and reconcile patient responsibility."
+  },
+  "F2": {
+   "bucket": "denied",
+   "problem": true,
+   "cause": "The claim/line was denied.",
+   "action": "Pull the 835 ERA for the CARC/RARC denial codes, fix the root cause, then submit a corrected claim (frequency 7) or appeal."
+  },
+  "F3": {
+   "bucket": "finalized",
+   "problem": true,
+   "cause": "The payer revised (re-adjudicated) the claim.",
+   "action": "Pull the newest 835 ERA - the payment or recoupment may have changed. Reconcile the difference."
+  },
+  "F3F": {
+   "bucket": "finalized",
+   "problem": false,
+   "cause": "Processing is complete and the claim was forwarded to the next payer (crossover/COB).",
+   "action": "Post the primary payment and follow up with the secondary payer for the balance."
+  },
+  "F3N": {
+   "bucket": "finalized",
+   "problem": false,
+   "cause": "Processing is complete and the claim was NOT forwarded to a secondary payer.",
+   "action": "Post the payment. If there is a secondary payer, bill it yourself with the primary ERA attached."
+  },
+  "F4": {
+   "bucket": "denied",
+   "problem": true,
+   "cause": "Adjudicated with no payment forthcoming.",
+   "action": "Pull the 835 ERA to see why (deductible/patient responsibility vs. denial). Bill the patient or correct and appeal accordingly."
+  },
+  "P0": {
+   "bucket": "pending",
+   "problem": false,
+   "cause": "Pended - no remittance yet (or only part of the claim paid).",
+   "action": "Re-check in 14 days. If partially paid, reconcile the paid portion from the ERA."
+  },
+  "P1": {
+   "bucket": "pending",
+   "problem": false,
+   "cause": "In process in the payer's adjudication system.",
+   "action": "Re-check after the payer's processing window. Escalate if pending more than 30-45 days."
+  },
+  "P2": {
+   "bucket": "pending",
+   "problem": false,
+   "cause": "Suspended for payer review (medical review, repricing or TPA processing).",
+   "action": "Watch for a records request. Escalate with the payer if under review more than 30 days."
+  },
+  "P3": {
+   "bucket": "info_requested",
+   "problem": true,
+   "cause": "Pended waiting for information the payer already requested from the PROVIDER.",
+   "action": "Find the request (letter, portal, or status code detail) and send the requested information. The status code names what is needed."
+  },
+  "P4": {
+   "bucket": "info_requested",
+   "problem": true,
+   "cause": "Pended waiting for information the payer already requested from the PATIENT (often a COB / other-insurance or accident questionnaire).",
+   "action": "Contact the patient to complete the payer's request (COB update, accident details), then re-check."
+  },
+  "P5": {
+   "bucket": "pending",
+   "problem": false,
+   "cause": "Payer administrative or system hold.",
+   "action": "Re-check later. Escalate with the payer if the hold lasts more than 30 days."
+  },
+  "R0": {
+   "bucket": "info_requested",
+   "problem": true,
+   "cause": "The payer requested additional information (general).",
+   "action": "Send the payer the requested information; the status code identifies what."
+  },
+  "R1": {
+   "bucket": "info_requested",
+   "problem": true,
+   "cause": "The payer requested information about an entity (subscriber, patient or provider).",
+   "action": "Send the requested entity details named by the status/entity code."
+  },
+  "R3": {
+   "bucket": "info_requested",
+   "problem": true,
+   "cause": "The payer requested claim/line information.",
+   "action": "Send or correct the claim data the payer named."
+  },
+  "R4": {
+   "bucket": "info_requested",
+   "problem": true,
+   "cause": "The payer requested supporting documentation (records, notes, certification).",
+   "action": "Send the requested documentation (via attachment/275 or the payer portal) and note the date sent."
+  },
+  "R5": {
+   "bucket": "info_requested",
+   "problem": true,
+   "cause": "The payer received information but needs more specific detail.",
+   "action": "Send more detailed documentation addressing the payer's follow-up request."
+  },
+  "R6": {
+   "bucket": "info_requested",
+   "problem": true,
+   "cause": "Information needed for regulatory requirements.",
+   "action": "Send the requested regulatory information."
+  },
+  "R7": {
+   "bucket": "info_requested",
+   "problem": true,
+   "cause": "The payer needs confirmation that care is consistent with plan coverage policy.",
+   "action": "Send records showing the service meets the payer's coverage policy."
+  },
+  "R8": {
+   "bucket": "info_requested",
+   "problem": true,
+   "cause": "The payer needs confirmation that care meets a coverage exception.",
+   "action": "Send documentation supporting the exception."
+  },
+  "R9": {
+   "bucket": "info_requested",
+   "problem": true,
+   "cause": "The payer is determining medical necessity.",
+   "action": "Send clinical records supporting medical necessity."
+  },
+  "R10": {
+   "bucket": "info_requested",
+   "problem": true,
+   "cause": "Information needed to support a grievance or appeal.",
+   "action": "Send the appeal documentation."
+  },
+  "R11": {
+   "bucket": "info_requested",
+   "problem": true,
+   "cause": "Pre-payment review of the claim.",
+   "action": "Send the records requested for pre-payment review."
+  },
+  "R12": {
+   "bucket": "info_requested",
+   "problem": true,
+   "cause": "The payer wants justification for the procedure code used.",
+   "action": "Send notes justifying the CPT/HCPCS code billed."
+  },
+  "R13": {
+   "bucket": "info_requested",
+   "problem": true,
+   "cause": "Documents already sent were not readable.",
+   "action": "Re-send legible copies."
+  },
+  "R14": {
+   "bucket": "info_requested",
+   "problem": true,
+   "cause": "Documents already sent were not what the payer asked for.",
+   "action": "Re-read the request and send the correct documents."
+  },
+  "R15": {
+   "bucket": "info_requested",
+   "problem": true,
+   "cause": "Workers' compensation coverage determination needed.",
+   "action": "Send workers' comp information / claim number."
+  },
+  "R16": {
+   "bucket": "info_requested",
+   "problem": true,
+   "cause": "Eligibility determination needed.",
+   "action": "Send eligibility information requested; run an eligibility check to confirm coverage."
+  },
+  "R17": {
+   "bucket": "info_requested",
+   "problem": true,
+   "cause": "This request replaces a prior attachment request.",
+   "action": "Respond to the newest request only."
+  }
+ },
+ "status_codes": {
+  "0": {
+   "cause": "The payer won't give more status detail electronically.",
+   "action": "Check the 835 ERA / EOB if you have one; otherwise call the payer."
+  },
+  "1": {
+   "cause": "Details are on the remittance advice.",
+   "action": "Pull the 835 ERA (or EOB) for this check/EFT number to see allowed amount, CARC/RARC adjustments and patient responsibility."
+  },
+  "2": {
+   "cause": "Details were sent in a letter.",
+   "action": "Look for the payer letter (mail or portal) and respond to it."
+  },
+  "3": {
+   "cause": "Adjudicated; waiting for the payer's payment cycle.",
+   "action": "Payment should follow in the next cycle (usually 1-2 weeks). Re-check after that."
+  },
+  "6": {
+   "cause": "The balance is the subscriber's responsibility.",
+   "action": "Bill the patient/subscriber per the ERA patient-responsibility amounts."
+  },
+  "15": {
+   "cause": "The payer modified one or more submitted procedure codes.",
+   "action": "Compare the ERA procedure codes with what was billed; appeal if the change is wrong."
+  },
+  "16": {
+   "cause": "The claim was forwarded to another entity.",
+   "action": "Check status with the entity named (often a delegated plan or secondary payer)."
+  },
+  "19": {
+   "cause": "The entity acknowledged receipt.",
+   "action": "No action; re-check later."
+  },
+  "20": {
+   "cause": "Accepted for processing.",
+   "action": "No action; re-check later."
+  },
+  "21": {
+   "cause": "Missing or invalid information (a second code names the field).",
+   "action": "Look at the other status code(s) on this claim to find the field, correct it and resubmit."
+  },
+  "24": {
+   "cause": "The entity is not approved as an electronic submitter for this payer.",
+   "action": "Check EDI enrollment for this transaction with the payer (Stedi enrollments)."
+  },
+  "25": {
+   "cause": "The entity (usually the billing provider) is not approved with the payer.",
+   "action": "Check the provider's credentialing / enrollment status with the payer before resubmitting."
+  },
+  "26": {
+   "cause": "The entity (usually the billing provider) is not on file with the payer.",
+   "action": "Check the NPI, TIN and other provider identifiers on file with the payer; confirm the provider is enrolled."
+  },
+  "27": {
+   "cause": "The patient's policy was canceled.",
+   "action": "Run an eligibility check for the DOS; bill the correct payer or the patient."
+  },
+  "29": {
+   "cause": "Subscriber and policy/contract number don't match.",
+   "action": "Verify the member ID and subscriber with an eligibility check, then correct and resubmit."
+  },
+  "30": {
+   "cause": "Subscriber and subscriber ID don't match.",
+   "action": "Verify the member ID and subscriber name/DOB with an eligibility check, then correct."
+  },
+  "31": {
+   "cause": "Subscriber name doesn't match the policyholder on file.",
+   "action": "Run an eligibility check to see the name the payer has on file, then resubmit with that name."
+  },
+  "32": {
+   "cause": "Subscriber and policy number not found.",
+   "action": "Verify the member ID (including prefix) and payer with an eligibility check."
+  },
+  "33": {
+   "cause": "Subscriber and member ID not found.",
+   "action": "Run an eligibility check to confirm the member ID, name and DOB the payer has on file, then resubmit with that information."
+  },
+  "34": {
+   "cause": "Subscriber and policyholder name not found.",
+   "action": "Verify the subscriber name with an eligibility check."
+  },
+  "35": {
+   "cause": "The payer could not find this claim.",
+   "action": "Work the not-found checklist (payer ID, DOS window, member ID, subscriber vs dependent, 277CA acceptance)."
+  },
+  "38": {
+   "cause": "Awaiting the payer's next adjudication cycle.",
+   "action": "Re-check after the next cycle."
+  },
+  "40": {
+   "cause": "Waiting for final approval.",
+   "action": "Re-check in 7-14 days."
+  },
+  "41": {
+   "cause": "Special handling is required at the payer.",
+   "action": "Call the payer to ask what is holding the claim."
+  },
+  "42": {
+   "cause": "The payer is waiting for related charges (e.g. facility or other claim lines).",
+   "action": "Make sure all related claims were submitted; re-check later."
+  },
+  "44": {
+   "cause": "Charges are pending a provider audit.",
+   "action": "Watch for a records request; escalate if it ages."
+  },
+  "45": {
+   "cause": "Awaiting benefit determination.",
+   "action": "Re-check later; confirm benefits with an eligibility check."
+  },
+  "46": {
+   "cause": "Under internal review/audit.",
+   "action": "Re-check later; respond quickly to any records request."
+  },
+  "47": {
+   "cause": "Under internal review with a partial payment already made.",
+   "action": "Post the partial payment and track the remaining balance."
+  },
+  "52": {
+   "cause": "The payer is investigating other insurance coverage (COB).",
+   "action": "Have the patient update their coordination-of-benefits information with the payer."
+  },
+  "53": {
+   "cause": "The payer is researching an insured ID / group number error.",
+   "action": "Verify the member ID and group number with an eligibility check."
+  },
+  "54": {
+   "cause": "Duplicate of a previously processed claim/line.",
+   "action": "Find the original claim's status. Don't resubmit duplicates - use a corrected/replacement claim (frequency 7) if a change is needed."
+  },
+  "56": {
+   "cause": "Awaiting eligibility determination.",
+   "action": "Run an eligibility check; ask the patient to resolve any coverage issue."
+  },
+  "57": {
+   "cause": "Pending COBRA information.",
+   "action": "Ask the patient to confirm COBRA election/payment."
+  },
+  "59": {
+   "cause": "The payer requested information by mail/fax (non-electronic).",
+   "action": "Look for the payer letter and respond."
+  },
+  "60": {
+   "cause": "The payer requested information electronically.",
+   "action": "Check the payer portal/275 requests and respond."
+  },
+  "65": {
+   "cause": "Claim/line has been paid.",
+   "action": "Post payment from the 835 ERA."
+  },
+  "73": {
+   "cause": "Payment went to the entity named because assignment of benefits is not on file.",
+   "action": "Payment likely went to the patient. Collect from the patient and fix the assignment-of-benefits indicator on future claims."
+  },
+  "78": {
+   "cause": "Duplicate of an existing claim/line awaiting processing.",
+   "action": "Don't resubmit. Track the original claim."
+  },
+  "81": {
+   "cause": "Pre-existing condition not covered.",
+   "action": "Review plan terms; bill the patient or appeal."
+  },
+  "84": {
+   "cause": "Service not authorized.",
+   "action": "Obtain/locate the prior authorization number, then submit a corrected claim with it or appeal with retro-auth."
+  },
+  "85": {
+   "cause": "The payer says it is not primary for this entity.",
+   "action": "Run an eligibility/COB check, bill the primary payer first, then submit here as secondary with the primary ERA."
+  },
+  "86": {
+   "cause": "Diagnosis and patient gender don't match.",
+   "action": "Correct the diagnosis or gender and resubmit."
+  },
+  "88": {
+   "cause": "The entity wasn't eligible for benefits on the dates of service.",
+   "action": "Run an eligibility check for the DOS to confirm coverage; bill the correct payer or the patient."
+  },
+  "91": {
+   "cause": "The entity was not eligible/approved for the dates of service.",
+   "action": "Confirm coverage or provider enrollment effective dates for the DOS."
+  },
+  "92": {
+   "cause": "The dependent doesn't meet dependent/student qualification.",
+   "action": "Ask the subscriber to update dependent status with the plan."
+  },
+  "93": {
+   "cause": "The provider is not the patient's selected PCP.",
+   "action": "Check the PCP assignment; get a referral or have the patient update their PCP."
+  },
+  "94": {
+   "cause": "The patient was not referred by their selected PCP.",
+   "action": "Obtain the referral and submit a corrected claim."
+  },
+  "95": {
+   "cause": "Requested information was not received.",
+   "action": "Send the information the payer previously requested (see the other status code)."
+  },
+  "96": {
+   "cause": "No agreement (contract) with the entity, usually the billing provider.",
+   "action": "Check the provider's contract/credentialing status with the payer."
+  },
+  "97": {
+   "cause": "The payer doesn't list the patient as eligible with this entity.",
+   "action": "Run an eligibility check to confirm coverage; verify the patient demographics in the request (member ID, name, DOB, subscriber vs dependent)."
+  },
+  "98": {
+   "cause": "Charges were applied to the deductible.",
+   "action": "Bill the patient for the deductible amount on the ERA."
+  },
+  "101": {
+   "cause": "The claim was processed as an adjustment to a previous claim.",
+   "action": "Reconcile against the original claim's ERA."
+  },
+  "103": {
+   "cause": "The claim was combined with other claim(s).",
+   "action": "Find the combined claim number on the ERA and track that claim."
+  },
+  "104": {
+   "cause": "Processed according to plan provisions.",
+   "action": "See the ERA for patient responsibility vs. denial."
+  },
+  "105": {
+   "cause": "The claim/line is capitated.",
+   "action": "No fee-for-service payment expected; verify the capitation arrangement."
+  },
+  "107": {
+   "cause": "Processed according to contract provisions.",
+   "action": "See the ERA for the allowed amount and adjustments."
+  },
+  "109": {
+   "cause": "The entity (usually the patient) is not eligible.",
+   "action": "Run an eligibility check to confirm coverage on the DOS."
+  },
+  "114": {
+   "cause": "The claim should be processed by another entity.",
+   "action": "Send the claim to the entity named (e.g. behavioral-health carve-out, delegated plan)."
+  },
+  "116": {
+   "cause": "Claim submitted to the wrong payer.",
+   "action": "Confirm the patient's payer with an eligibility check; for claim status, confirm the provider is set up for claim status with this payer."
+  },
+  "123": {
+   "cause": "The payer requested additional information from the entity named.",
+   "action": "Send the information requested."
+  },
+  "125": {
+   "cause": "An entity's name is missing or doesn't match the payer's records.",
+   "action": "If it's the patient/subscriber, run an eligibility check to get the name on file. If it's a provider, omit the provider name so Stedi uses the NPPES name."
+  },
+  "128": {
+   "cause": "An entity's tax ID is missing or doesn't match.",
+   "action": "Verify the TIN the payer has on file for the billing provider."
+  },
+  "145": {
+   "cause": "An entity's specialty/taxonomy code is missing or invalid.",
+   "action": "Add/correct the taxonomy code the payer has on file and resubmit."
+  },
+  "153": {
+   "cause": "An entity's ID number is missing or invalid.",
+   "action": "Verify the identifier the payer has on file for the entity named."
+  },
+  "155": {
+   "cause": "The entity's relationship to the patient is missing or invalid.",
+   "action": "Check subscriber vs dependent (patient relationship) on the claim against eligibility."
+  },
+  "158": {
+   "cause": "An entity's date of birth is missing or doesn't match.",
+   "action": "Run an eligibility check to see the DOB on file; correct and resubmit."
+  },
+  "164": {
+   "cause": "An entity's contract/member number is missing or invalid.",
+   "action": "Verify the member ID (including any prefix) with an eligibility check."
+  },
+  "171": {
+   "cause": "The payer needs other-insurance information (COB, liability, auto).",
+   "action": "Ask the patient to update COB with the payer; add other-payer info to the claim."
+  },
+  "178": {
+   "cause": "Total claim charge amount issue.",
+   "action": "Check the total charges add up to the sum of the lines; correct and resubmit."
+  },
+  "187": {
+   "cause": "Dates of service are missing or invalid.",
+   "action": "Check the dates and resubmit. For claim status, widen the DOS window (±7 days) and never send future dates."
+  },
+  "252": {
+   "cause": "Prior authorization number is missing or invalid.",
+   "action": "Add the correct authorization number and submit a corrected claim."
+  },
+  "254": {
+   "cause": "Principal diagnosis code issue.",
+   "action": "Correct the primary diagnosis code and resubmit."
+  },
+  "286": {
+   "cause": "The payer needs the other payer's EOB/payment information.",
+   "action": "Resubmit as secondary with the primary payer's payment info (or attach the EOB)."
+  },
+  "294": {
+   "cause": "Supporting documentation requested.",
+   "action": "Send the documentation named by the other status code."
+  },
+  "400": {
+   "cause": "The claim is out of balance (line totals don't match the total).",
+   "action": "Fix the charge totals and resubmit."
+  },
+  "453": {
+   "cause": "Procedure code modifier issue.",
+   "action": "Check modifiers (e.g. telehealth 95/GT, place of service) and resubmit."
+  },
+  "454": {
+   "cause": "Procedure code for services rendered is missing or invalid.",
+   "action": "Check the CPT/HCPCS codes and resubmit."
+  },
+  "464": {
+   "cause": "The payer claim control number is missing or invalid.",
+   "action": "On a corrected/replacement claim, use the payer's original claim number (ICN)."
+  },
+  "484": {
+   "cause": "The payer's (or Stedi's) system is temporarily unavailable or rate-limited.",
+   "action": "Retry later. The tool already backs off automatically."
+  },
+  "485": {
+   "cause": "Too many claims matched the search.",
+   "action": "Narrow the search: add the billed amount, payer claim number and exact dates of service, then re-run."
+  },
+  "494": {
+   "cause": "This payer doesn't support real-time claim status (batch only).",
+   "action": "Don't retry here. Use the payer portal or call; check payer support in the Payer Network."
+  },
+  "505": {
+   "cause": "An entity's first name is missing or doesn't match.",
+   "action": "If it's the patient/subscriber, run an eligibility check to get the name on file."
+  },
+  "562": {
+   "cause": "An entity's NPI (usually billing or rendering) is missing, invalid or not on file with the payer.",
+   "action": "Check the NPI is valid and enrolled with the payer. For claim status, try the TIN instead of the billing NPI."
+  },
+  "585": {
+   "cause": "Denied charge or non-covered charge.",
+   "action": "Pull the ERA for the CARC/RARC; correct coding/coverage issue and resubmit or appeal."
+  },
+  "667": {
+   "cause": "This payer doesn't support real-time claim status (or Stedi can't route to it).",
+   "action": "Don't retry. Confirm claim status support in the Payer Network; use the payer portal or call."
+  },
+  "689": {
+   "cause": "The payer timed out.",
+   "action": "Retry the check later."
+  },
+  "718": {
+   "cause": "Not submitted within the payer's timely filing limit.",
+   "action": "Find proof of timely filing (original 277CA/acceptance report) and appeal; otherwise write off per policy."
+  }
+ },
+ "entity_hints": {
+  "40": "receiver",
+  "41": "submitter",
+  "77": "service location",
+  "82": "rendering provider",
+  "85": "billing provider",
+  "87": "pay-to provider",
+  "1P": "provider",
+  "DN": "referring provider",
+  "IL": "insured/subscriber",
+  "QC": "patient",
+  "03": "dependent",
+  "PR": "payer",
+  "IN": "insurer",
+  "2B": "third-party administrator"
+ },
+ "checks": {
+  "NOT_FOUND": {
+   "title": "Claim not found",
+   "cause": "The payer couldn't match a claim to the search after every attempt.",
+   "actions": [
+    "Confirm the payer ID - the plan on the card may route to a different payer ID (Blues home plan, BH carve-out, Medicaid MCO).",
+    "Confirm the dates of service. The payer may store a different date; the tool already searched ±7 days.",
+    "Confirm the member ID exactly as on the card (including any alpha prefix) with an eligibility check.",
+    "Check subscriber vs dependent: if the patient is a dependent, the subscriber must be the policyholder and the patient goes in the dependent fields.",
+    "Confirm the claim was actually accepted: check the 277CA/clearinghouse acceptance report. Rejected claims never reach the payer's system.",
+    "Allow time: new claims can take 3-10 days to appear in the payer's system."
+   ]
+  },
+  "RELATIONSHIP_MISMATCH": {
+   "title": "Subscriber/dependent mismatch",
+   "cause": "The claim's patient relationship doesn't match the payer's records.",
+   "actions": [
+    "Run an eligibility check and use the subscriber and relationship the payer has on file.",
+    "Fix the claim's insured (box 4/7/11) and patient relationship (box 6) in the billing system so future claims don't deny."
+   ]
+  },
+  "NAME_MISMATCH": {
+   "title": "Name differs from payer",
+   "cause": "The name the payer returned doesn't match the name on the claim.",
+   "actions": [
+    "Update the patient/subscriber name to match the payer's records (eligibility response) before the next claim."
+   ]
+  },
+  "DOB_MISMATCH": {
+   "title": "DOB differs from payer",
+   "cause": "The date of birth the payer returned doesn't match the claim.",
+   "actions": [
+    "Verify the DOB with the patient and eligibility; correct the demographic record."
+   ]
+  },
+  "MEMBER_ID_MISMATCH": {
+   "title": "Member ID differs from payer",
+   "cause": "The payer returned a different member ID than the one submitted.",
+   "actions": [
+    "Update the member ID in the billing system to the payer's ID (check for a new card or prefix)."
+   ]
+  },
+  "BILLED_MISMATCH": {
+   "title": "Billed amount differs",
+   "cause": "The payer has a different total charge than the claim (claim split, a different claim, or a line rejected).",
+   "actions": [
+    "Confirm you're looking at the right claim (payer claim #, DOS). Check for a split claim or missing lines."
+   ]
+  },
+  "PARTIAL_PAYMENT": {
+   "title": "Partial payment",
+   "cause": "Some service lines were paid and others were denied or paid $0.",
+   "actions": [
+    "Pull the 835 ERA for the CARC/RARC codes on the unpaid lines.",
+    "Correct the denied lines (coding, modifiers, auth) and submit a corrected claim (frequency 7) or appeal."
+   ]
+  },
+  "UNDERPAID": {
+   "title": "Underpaid vs expected",
+   "cause": "The payer paid less than the expected/contracted amount.",
+   "actions": [
+    "Pull the 835 ERA and compare the allowed amount to the fee schedule.",
+    "If the allowed is below contract, file a payment dispute/reconsideration with the payer."
+   ]
+  },
+  "ZERO_PAY": {
+   "title": "Finalized with $0 paid",
+   "cause": "The claim finalized with no payment - treat it as a denial until the ERA says otherwise.",
+   "actions": [
+    "Pull the 835 ERA: CARC 1/2/3 (deductible/coinsurance/copay) means bill the patient; any other CARC is a denial to work.",
+    "Fix the denial reason and submit a corrected claim or appeal within the payer's deadline."
+   ]
+  },
+  "SEE_REMITTANCE": {
+   "title": "See remittance",
+   "cause": "The payer points to the 835 ERA for details.",
+   "actions": [
+    "Pull the 835 ERA for the check/EFT number shown to see the allowed amount and adjustment codes."
+   ]
+  },
+  "MULTIPLE_MATCHES": {
+   "title": "Multiple claims matched",
+   "cause": "The payer returned more than one claim for this search (duplicates, a replacement claim, or several visits in the date window).",
+   "actions": [
+    "Use the payer claim # and billed amount to identify the right claim; the tool picked the closest match where it could.",
+    "If the same visit appears twice, one may be a duplicate (status 54/78) - don't resubmit again; use a replacement claim when a change is needed."
+   ]
+  },
+  "PAYER_CLAIM_MISMATCH": {
+   "title": "Different payer claim #",
+   "cause": "The payer's claim number differs from the one on file - often a replacement/corrected claim or a re-adjudication.",
+   "actions": [
+    "Update the claim record with the payer's current claim number (ICN) for future follow-up."
+   ]
+  },
+  "PENDING_AGED": {
+   "title": "Pending too long",
+   "cause": "The claim has been pending longer than the follow-up threshold.",
+   "actions": [
+    "Call the payer or use the portal to ask what's holding the claim; document the reference number."
+   ]
+  },
+  "PAYER_UNRESOLVED": {
+   "title": "Payer not identified",
+   "cause": "The payer name couldn't be matched to exactly one Stedi payer ID.",
+   "actions": [
+    "Enter the payer ID in the payer_id column (keep leading zeros) and re-run."
+   ]
+  },
+  "PAYER_NOT_SUPPORTED": {
+   "title": "Payer doesn't support claim status",
+   "cause": "Stedi's Payer Network shows this payer doesn't support real-time claim status.",
+   "actions": [
+    "Check status in the payer portal or by phone."
+   ]
+  },
+  "API_ERROR": {
+   "title": "Request failed",
+   "cause": "Stedi or the payer could not process the request.",
+   "actions": [
+    "Retry later. If it keeps failing, verify the payer ID and provider identifiers."
+   ]
+  }
+ }
+}

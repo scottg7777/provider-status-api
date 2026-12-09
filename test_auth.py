@@ -219,3 +219,23 @@ def test_cookie_flags_secure_httponly_lax_in_production(monkeypatch):
     cookie = c.get("/auth/callback?code=x&state=y").headers["set-cookie"].lower()
     for flag in ("httponly", "samesite=lax", "secure", "max-age=43200"):
         assert flag in cookie
+
+
+def test_index_html_script_tags_are_well_formed():
+    """A backslash-escaped closing tag (<\\/script>) swallows the page body and renders it blank."""
+    from pathlib import Path
+
+    html_text = (Path(__file__).resolve().parent / "static" / "index.html").read_text(encoding="utf-8")
+    assert "<\\/script>" not in html_text
+    assert html_text.count("<script") == html_text.count("</script>")
+    body = html_text[html_text.index("<body"):]
+    assert "CHS Provider Status Lookup" in body
+
+
+def test_oauth_error_detail_logs_code_and_masks_long_tokens():
+    class E(Exception):
+        error = "invalid_client"
+        description = "client not found " + "A" * 40
+
+    detail = auth._oauth_error_detail(E())
+    assert "error=invalid_client" in detail and "[redacted]" in detail and "A" * 40 not in detail

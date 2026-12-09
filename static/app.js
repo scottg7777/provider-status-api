@@ -1267,6 +1267,110 @@
     renderReportHistory();
   }
 
+  // ---------------------------------------------------------------- payer profile
+  function carveBadge(status) {
+    if (status === "yes") return badge("Carved out", "warn");
+    if (status === "partial") return badge("Partly managed by vendor", "info");
+    if (status === "no") return badge("In-house", "good");
+    return badge("Unknown", "muted");
+  }
+
+  function relBadge(kind) {
+    const map = {
+      payer: ["Payer", "good"],
+      line_of_business: ["Line of business", "info"],
+      other_name: ["Other name of a payer", "info"],
+      other_name_ambiguous: ["Other name (ambiguous)", "warn"],
+      closest_match: ["Closest match", "warn"],
+      weak_match: ["Weak match", "bad"],
+      not_found: ["Not found", "bad"],
+    };
+    const [label, cls] = map[kind] || [kind || "Unknown", "muted"];
+    return badge(label, cls);
+  }
+
+  function renderProfile(data) {
+    if (data.error) return `<div class="card"><p>${escapeHtml(data.error)}</p></div>`;
+    const rel = data.relationship || {};
+    const p = data.payer;
+    const src = data.source || {};
+    let html = `<div class="card"><div class="card-head"><div><h2>${p ? text(p.name) : text(data.query.name)}</h2>
+      <p class="muted">Source: ${text(src.label)}${src.note ? " — " + escapeHtml(src.note) : ""}</p></div>${relBadge(rel.kind)}</div>
+      <p>${text(rel.plain)}</p>`;
+    if (rel.parent) {
+      html += `<p class="muted">Parent: <strong>${text(rel.parent.name)}</strong>${rel.parent.primary_payer_id ? " (payer ID " + escapeHtml(rel.parent.primary_payer_id) + ")" : ""}. ${(rel.parent.evidence || []).map(escapeHtml).join(" · ")}
+        ${(rel.parent.source_urls || []).map((u) => `<a href="${escapeHtml(u)}" target="_blank" rel="noopener">source</a>`).join(" ")}</p>`;
+    }
+    html += `</div>`;
+    if (!p) return html;
+    const st = data.states || {};
+    const cov = data.coverage || {};
+    const tx = data.transactions || {};
+    html += `<div class="card"><h3>Identity</h3><div class="table-wrap"><table><tbody>
+      <tr><th>Primary payer ID</th><td>${text(p.primary_payer_id)}</td></tr>
+      <tr><th>Stedi payer ID</th><td><a href="${escapeHtml(p.stedi_page)}" target="_blank" rel="noopener">${text(p.stedi_payer_id)}</a></td></tr>
+      <tr><th>Aliases</th><td>${text((p.aliases || []).join(", "))}</td></tr>
+      <tr><th>Other names</th><td>${text((p.other_names || []).join("; "))}</td></tr>
+      <tr><th>Programs</th><td>${text((p.programs || []).join(", "))}</td></tr>
+      <tr><th>Website</th><td>${p.website ? `<a href="${escapeHtml(p.website)}" target="_blank" rel="noopener">${escapeHtml(p.website)}</a>` : "—"}</td></tr>
+      <tr><th>States</th><td>${text(st.plain)} ${st.requested_state ? (st.requested_state_covered === true ? badge("State covered", "good") : st.requested_state_covered === false ? badge("State not listed", "bad") : badge("State not confirmed", "muted")) : ""}</td></tr>
+      <tr><th>Coverage types</th><td>${["medical", "dental", "vision"].map((t) => cov[t] ? badge(t, "good") : badge("no " + t, "muted")).join(" ")}<div class="muted">${text(cov.note)}</div></td></tr>
+      <tr><th>Transactions</th><td>No enrollment: ${text((tx.supported_no_enrollment || []).join(", "))}<br>Enrollment required: ${text((tx.enrollment_required || []).join(", "))}<br>Not supported: ${text((tx.not_supported || []).join(", "))}</td></tr>
+    </tbody></table></div></div>`;
+    const labels = { behavioral_health: "Behavioral health", physical_therapy: "PT / OT", dental: "Dental" };
+    const rows = Object.entries(data.carve_outs || {}).map(([cat, v]) => `<tr>
+      <td><strong>${labels[cat] || escapeHtml(cat)}</strong></td>
+      <td>${carveBadge(v.status)}</td>
+      <td>${text(v.vendor || v.managed_by)}${v.vendor_relationship ? `<div class="muted">${escapeHtml(v.vendor_relationship)}</div>` : ""}</td>
+      <td>${text(v.summary)}${v.scope ? `<div class="muted">Scope: ${escapeHtml([].concat(v.scope.states || []).join(", "))}${v.scope.lines_of_business ? " · " + escapeHtml(v.scope.lines_of_business) : ""}</div>` : ""}
+        ${(v.notes || []).slice(0, 1).map((n) => `<div class="muted">${escapeHtml(n)}</div>`).join("")}</td>
+      <td>${badge(v.confidence || "low", v.confidence === "high" ? "good" : v.confidence === "medium" ? "info" : "muted")}</td>
+      <td>${(v.evidence || []).map((e, i) => `<a href="${escapeHtml(e.url)}" target="_blank" rel="noopener" title="${escapeHtml(e.title)}">[${i + 1}]</a>`).join(" ") || "—"}<div class="muted">${text(v.last_verified)}</div></td>
+    </tr>`).join("");
+    html += `<div class="card"><h3>Carve-outs ${data.carve_out_family ? `<span class="muted">— ${escapeHtml(data.carve_out_family)}</span>` : ""}</h3>
+      <div class="table-wrap"><table><thead><tr><th>Category</th><th>Status</th><th>Managed by</th><th>Details</th><th>Confidence</th><th>Sources</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <p class="muted">“Unknown” means no public source was found — it is not a guess. Self-funded employer plans can differ; confirm on the member’s ID card.</p>`;
+    const live = data.live_check;
+    if (live && live.ran) {
+      const inds = (live.indicators || []).map((i) => `<li>${escapeHtml(labels[i.category] || i.category)}: “${escapeHtml(i.vendor)}” mentioned at <a href="${escapeHtml(i.url)}" target="_blank" rel="noopener">${escapeHtml(i.url)}</a></li>`).join("");
+      html += `<h3>Live website check ${badge("leads only", "muted")}</h3>${live.error ? `<p>${escapeHtml(live.error)}</p>` : inds ? `<ul>${inds}</ul>` : `<p class="muted">No vendor names found on ${escapeHtml((live.pages_checked || []).join(", "))}.</p>`}`;
+    }
+    html += `</div>`;
+    if ((data.other_candidates || []).length) {
+      html += `<div class="card"><h3>Other Stedi matches</h3><div class="table-wrap"><table><thead><tr><th>Name</th><th>Payer ID</th><th>States</th><th>Programs</th></tr></thead><tbody>${data.other_candidates.map((c) => `<tr><td>${text(c.name)}</td><td>${text(c.primary_payer_id)}</td><td>${text((c.operating_states || []).join(", "))}</td><td>${text((c.programs || []).join(", "))}</td></tr>`).join("")}</tbody></table></div></div>`;
+    }
+    return html;
+  }
+
+  async function runProfile(event) {
+    if (event) event.preventDefault();
+    const name = $("profile-name").value.trim();
+    const st = $("profile-state").value.trim().toUpperCase();
+    const live = $("profile-live").value === "true";
+    if (name.length < 2) return;
+    showStatus($("profile-status"), "Checking Stedi and the carve-out table…");
+    $("profile-results").innerHTML = "";
+    try {
+      const params = new URLSearchParams({ name });
+      if (st) params.set("state", st);
+      if (live) params.set("live", "true");
+      const data = await fetchJson(`/payer-profile?${params}`);
+      showStatus($("profile-status"), "");
+      $("profile-results").innerHTML = renderProfile(data);
+    } catch (error) {
+      showStatus($("profile-status"), error.message || "Payer profile failed.", "is-error");
+    }
+  }
+
+  function bindProfile() {
+    $("profile-form").addEventListener("submit", runProfile);
+    document.querySelectorAll(".profile-chip").forEach((chip) => chip.addEventListener("click", () => {
+      $("profile-name").value = chip.dataset.name || "";
+      $("profile-state").value = chip.dataset.state || "";
+      runProfile();
+    }));
+  }
+
   function switchTab(id) {
     document.querySelectorAll(".tab").forEach((tab) => {
       const active = tab.dataset.tab === id;
@@ -1289,7 +1393,7 @@
       event.preventDefault();
       runLookup();
     });
-    document.querySelectorAll(".chip").forEach((chip) => {
+    document.querySelectorAll(".chip:not(.profile-chip)").forEach((chip) => {
       chip.addEventListener("click", () => {
         $("npi").value = chip.dataset.npi || "";
         $("payer").value = chip.dataset.payer || "";
@@ -1323,6 +1427,7 @@
     bind();
     bindEligibility();
     bindFind();
+    bindProfile();
     renderHistory();
     updateBatchCount();
     await refreshHealth();
@@ -1349,6 +1454,11 @@
       $("npi").value = qs.get("npi");
       if (qs.get("payer")) $("payer").value = qs.get("payer");
       await runLookup();
+    } else if (tab === "profile" && qs.get("name")) {
+      switchTab("profile");
+      $("profile-name").value = qs.get("name");
+      if (qs.get("state")) $("profile-state").value = qs.get("state");
+      await runProfile();
     } else if (qs.get("tab") === "eligibility") {
       openEligibility(qs.get("npi") || "", qs.get("payer") || "");
     } else if (qs.get("tab") && document.querySelector(`.tab[data-tab="${qs.get("tab")}"]`)) {

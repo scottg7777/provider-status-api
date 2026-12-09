@@ -40,6 +40,7 @@
       <button class="tab" role="tab" aria-selected="false" data-tab="lookup">Single Lookup</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="eligibility">Eligibility Readiness</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="batch">Batch Lookup</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="profile">Payer Profile</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="payers">Supported Payers</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="history">Recent History</button>
     </nav>
@@ -223,6 +224,44 @@
         </div>
         <div id="batch-status" class="status-line" hidden></div>
         <div id="batch-results"></div>
+      </section>
+
+      <section id="panel-profile" class="panel" role="tabpanel" hidden>
+        <form id="profile-form" class="lookup-form card" autocomplete="off">
+          <div class="card-head">
+            <div>
+              <h2>Payer profile</h2>
+              <p class="muted">Is it a real payer or a line of business? Which states? Medical, dental, vision? Who manages behavioral health, PT and dental? No patient data is used.</p>
+            </div>
+          </div>
+          <div class="form-grid">
+            <label class="field">
+              <span>Payer or plan name</span>
+              <input id="profile-name" name="name" placeholder="e.g. BlueCare Tennessee, Cigna, payer ID 62308" required minlength="2">
+            </label>
+            <label class="field">
+              <span>State <em>(optional)</em></span>
+              <input id="profile-state" name="state" maxlength="2" placeholder="TN">
+            </label>
+            <label class="field">
+              <span>Live website check <em>(slower)</em></span>
+              <select id="profile-live"><option value="false">Off</option><option value="true">On: scan payer's site for vendor names</option></select>
+            </label>
+            <div class="field field-action">
+              <button type="submit" class="btn btn-primary" id="profile-submit">Check payer</button>
+            </div>
+          </div>
+          <div class="samples">
+            <span>Try:</span>
+            <button type="button" class="chip profile-chip" data-name="BlueCare Tennessee" data-state="TN">BlueCare Tennessee</button>
+            <button type="button" class="chip profile-chip" data-name="Blue Cross Blue Shield of Tennessee" data-state="TN">BCBS Tennessee</button>
+            <button type="button" class="chip profile-chip" data-name="Cigna" data-state="TN">Cigna / TN</button>
+            <button type="button" class="chip profile-chip" data-name="UnitedHealthcare" data-state="TN">UHC / TN</button>
+            <button type="button" class="chip profile-chip" data-name="Versant Health" data-state="TN">Versant Health</button>
+          </div>
+        </form>
+        <div id="profile-status" class="status-line" hidden></div>
+        <div id="profile-results"></div>
       </section>
 
       <section id="panel-payers" class="panel" role="tabpanel" hidden>

@@ -73,6 +73,41 @@ def _print(data: Any, as_json: bool) -> None:
                 print(f"      open task ({task.get('responsible_party')}): {task.get('instructions') or task.get('id')}")
 
 
+def _print_payer_profile(r: dict[str, Any]) -> None:
+    if r.get("error"):
+        print(f"error: {r['error']}")
+        return
+    rel = r.get("relationship") or {}
+    print(f"Query: {r['query']['name']}" + (f" ({r['query']['state']})" if r['query'].get('state') else ""))
+    print(f"Source: {(r.get('source') or {}).get('label')}")
+    print(f"Payer or line of business: {rel.get('kind')} -- {rel.get('plain')}")
+    p = r.get("payer")
+    if not p:
+        return
+    print(f"Matched payer: {p['name']}  payer ID {p['primary_payer_id']}  Stedi {p['stedi_payer_id']}")
+    print(f"  Aliases: {', '.join(p['aliases']) or '-'}")
+    if p["other_names"]:
+        print(f"  Other names: {'; '.join(p['other_names'][:12])}" + (" ..." if len(p['other_names']) > 12 else ""))
+    print(f"States: {r['states']['plain']}")
+    cov = r["coverage"]
+    print(f"Coverage types: {', '.join(cov['types']) or '-'}" + (f"  Programs: {', '.join(cov['programs'])}" if cov['programs'] else ""))
+    tx = r["transactions"]
+    print(f"Transactions: no enrollment: {', '.join(tx['supported_no_enrollment']) or '-'}; "
+          f"enrollment required: {', '.join(tx['enrollment_required']) or '-'}; not supported: {', '.join(tx['not_supported']) or '-'}")
+    print(f"Carve-outs ({r.get('carve_out_family') or 'no curated family'}):")
+    for cat, v in r["carve_outs"].items():
+        who = v.get("vendor") or v.get("managed_by") or ""
+        print(f"  - {cat}: {v['status']}" + (f" -- {who}" if who else "") + f" [confidence {v['confidence']}]")
+        for ev in v.get("evidence") or []:
+            print(f"      source: {ev['url']}")
+    live = r.get("live_check")
+    if live and live.get("ran"):
+        for ind in live.get("indicators") or []:
+            print(f"  live lead ({ind['category']}): '{ind['vendor']}' mentioned at {ind['url']}")
+        if not live.get("indicators"):
+            print("  live check: no vendor mentions found on the payer's site")
+
+
 async def _lookup(npi: str, payer: str | None, tin: str | None) -> dict[str, Any]:
     async with new_async_client() as client:
         return await lookup_provider_status(client, npi, payer=payer, tin=tin)
@@ -85,7 +120,7 @@ async def _batch(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _normalize_argv(argv: list[str]) -> list[str]:
     """Allow `cli.py <npi>` in addition to explicit subcommands."""
-    commands = {"lookup", "batch", "payers", "health"}
+    commands = {"lookup", "batch", "payers", "health", "payer-profile"}
     tokens = [a for a in argv if not a.startswith("-")]
     if not tokens or tokens[0] in commands:
         return argv
@@ -118,6 +153,11 @@ def main(argv: list[str] | None = None) -> int:
     batch_parser.add_argument("file", help="Path to JSON file, or - for stdin")
 
     sub.add_parser("payers", help="List supported live FHIR payers and CMS/Stedi sources")
+    pp_parser = sub.add_parser("payer-profile", help="Payer vs line of business, states, coverage, and BH/PT/dental carve-outs")
+    pp_parser.add_argument("name", help="Payer or plan name, payer ID, or alias")
+    pp_parser.add_argument("--state", help="2-letter state, e.g. TN")
+    pp_parser.add_argument("--live", action="store_true", help="Also scan the payer's website for vendor mentions (leads only)")
+    pp_parser.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Always print raw JSON")
     sub.add_parser("health", help="Show local health information")
 
     args = parser.parse_args(argv)
@@ -168,6 +208,25 @@ def main(argv: list[str] | None = None) -> int:
         results = asyncio.run(_batch(items))
         json.dump({"count": len(results), "results": results}, sys.stdout, indent=2)
         sys.stdout.write("\n")
+        return 0
+
+    if command == "payer-profile":
+        from payer_profile import payer_profile
+
+        async def _pp() -> dict[str, Any]:
+            async with new_async_client() as client:
+                return await payer_profile(client, args.name, args.state, live=args.live)
+
+        try:
+            result = asyncio.run(_pp())
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            json.dump(result, sys.stdout, indent=2)
+            sys.stdout.write("\n")
+        else:
+            _print_payer_profile(result)
         return 0
 
     if command == "payers":

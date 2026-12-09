@@ -312,3 +312,25 @@ async def eligibility_check(
     if response.status_code != 200:
         raise StediEligibilityHTTPError(response.status_code, payload if isinstance(payload, dict) else None)
     return payload if isinstance(payload, dict) else {}
+
+
+async def search_payers_raw(client: httpx.AsyncClient, query: str, *, limit: int = 15) -> list[dict[str, Any]]:
+    """Payer Network search returning raw {payer, score?, matches?} items (for payer profiles)."""
+    url = f"{STEDI_PAYERS_BASE}/payers/search"
+    response = await client.get(
+        url,
+        params={"query": query, "pageSize": max(10, min(limit, 50))},
+        headers=_auth_headers(),
+    )
+    if response.status_code in {401, 403}:
+        raise PermissionError("Stedi authentication failed. Check STEDI_API_KEY.")
+    response.raise_for_status()
+    payload = response.json() or {}
+    items = payload.get("items") or payload.get("results") or []
+    out: list[dict[str, Any]] = []
+    for raw in items:
+        if isinstance(raw, dict) and isinstance(raw.get("payer"), dict):
+            out.append(raw)
+        elif isinstance(raw, dict):
+            out.append({"payer": raw})
+    return out[:limit]

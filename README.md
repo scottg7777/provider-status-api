@@ -49,6 +49,8 @@ uvicorn app:app --host 127.0.0.1 --port 8080
 | `GET` | `/readiness-report?npi=` | Readiness-to-bill report: overall verdict + per-payer table from every public source and Stedi |
 | `POST` | `/eligibility-readiness` | Eligibility Readiness Check: one Stedi real-time 270/271 under the NPI, classified as RECOGNIZED / PROVIDER_NOT_RECOGNIZED / PATIENT_ISSUE / PAYER_UNAVAILABLE / INCONCLUSIVE |
 | `GET` | `/payers/search?q=` | Stedi Payer Network search (payer typeahead) with eligibility / claims / ERA support |
+| `GET` | `/payer-profile?name=&state=&live=false` | Payer profile: payer vs line of business, Stedi IDs/aliases/other names, operating states, coverage types, transaction support, and BH / PT / dental carve-outs |
+| `GET` | `/payer-profile/carve-out-table` | The curated, sourced carve-out reference table |
 | `GET` | `/eligibility-readiness/prefill?npi=` | Provider name from NPPES (org vs. first/last) to prefill the check |
 | `GET` | `/eligibility-readiness/mock-requests` | Stedi-documented PHI-free mock requests (Stedi **test** API key only) |
 
@@ -211,3 +213,31 @@ clients/fhir.py     Plan-Net FHIR
 clients/stedi.py    Stedi enrollments, payer search, real-time eligibility
 clients/registry.py Live and unsupported payer lists
 ```
+
+
+## Payer profile check
+
+Answers the credentialing team's payer questions without any patient data:
+
+1. **Real payer or a line of business?** The name is matched against Stedi's Payer Network. Results:
+   `payer` (its own payer ID), `line_of_business` (its own Stedi payer ID but a product line of a parent, e.g. BlueCare Tennessee under BCBST),
+   `other_name` (no payer ID of its own; Stedi lists it as another name of a payer, so transactions route there),
+   `other_name_ambiguous` (listed under more than one payer), `closest_match` / `weak_match`, or `not_found`.
+   Parents are found from a small sourced parent table and from Stedi data (subdomain of the parent's website, or same website and the parent's name contained in the product's name).
+2. **States:** Stedi `operatingStates` (`NATIONAL` = all states) and whether the requested state is covered. If Stedi lists no states, the answer is "not confirmed", never "yes".
+3. **Coverage:** Stedi coverage types (medical / dental / vision only) and programs (commercial, Medicare, Medicaid). Behavioral health and PT are not broken out by Stedi.
+4. **Transactions:** what works with no enrollment, what needs enrollment, and what is not supported.
+5. **Carve-outs:** behavioral health, PT/OT and dental from `carveouts.py`, a curated table where every row cites public sources and a last-verified date. Status is `yes` (carved out to a vendor), `partial` (vendor does utilization review only), `no` (in-house), or `unknown` (no source -- never a guess). Rows are state-scoped; a row for another state returns `unknown`.
+6. **Live check (`live=true`, optional):** scans the payer's own website (homepage plus up to 2 provider / behavioral-health pages) for known vendor names. Findings are returned as low-confidence leads and never change a status.
+
+**Source order:** Stedi Payer Network API when `STEDI_API_KEY` is set; otherwise (or if the API call fails) Stedi's public payer pages at `https://www.stedi.com/healthcare/network`. The `source` field says which was used. Public pages are fetched at most once per second with an identifying User-Agent and cached on disk in `payer_cache/` for 7 days (`PAYER_CACHE_TTL`, `PAYER_CACHE_DIR`).
+
+```bash
+curl -sS "http://127.0.0.1:8080/payer-profile?name=BlueCare%20Tennessee&state=TN"
+python cli.py payer-profile "Cigna" --state TN
+python cli.py payer-profile "Davis Vision" --state TN --live --json
+```
+
+The web UI has a **Payer Profile** tab (`/?tab=profile&name=Cigna&state=TN`).
+
+To add or update a carve-out, edit `ENTRIES` / `S` in `carveouts.py`: cite at least one public URL, set the states it applies to, and bump `LAST_VERIFIED`. Self-funded employer plans can still use a different vendor, so always confirm on the member's ID card.

@@ -162,6 +162,30 @@ async def payers_search(
     return {"configured": True, "query": q, "results": [_payer_option(m) for m in matches]}
 
 
+@app.get("/payer-profile")
+async def payer_profile_endpoint(
+    request: Request,
+    name: str = Query(..., min_length=2, max_length=120, description="Payer or plan name, payer ID, or alias"),
+    state: str | None = Query(None, min_length=2, max_length=2, description="2-letter state to check coverage for"),
+    live: bool = Query(False, description="Also scan the payer's public website for carve-out vendor mentions (leads only)"),
+) -> dict[str, Any]:
+    """Payer profile: Stedi identity, payer vs line of business, states, coverage, transactions, BH/PT/dental carve-outs."""
+    from payer_profile import payer_profile
+
+    try:
+        return await payer_profile(request.app.state.http, name, state, live=live)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/payer-profile/carve-out-table")
+async def carve_out_table() -> dict[str, Any]:
+    """The curated, sourced carve-out reference table."""
+    import carveouts
+
+    return {"last_verified": carveouts.LAST_VERIFIED, "rows": carveouts.table_rows(), "note": carveouts.SELF_FUNDED_NOTE}
+
+
 @app.get("/eligibility-readiness/prefill")
 async def eligibility_prefill(request: Request, npi: str = Query(...)) -> dict[str, Any]:
     """Provider name from NPPES, used to prefill the eligibility readiness form."""

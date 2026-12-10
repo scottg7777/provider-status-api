@@ -9,6 +9,8 @@ AUTH_REQUIRED unset/0 (local dev) leaves the app unchanged.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import html
 import re
 import logging
@@ -29,6 +31,35 @@ PUBLIC_PATHS = frozenset({"/login", "/auth/callback", "/logout", "/healthz"})
 ISSUERS = frozenset({"https://accounts.google.com", "accounts.google.com"})
 
 router = APIRouter()
+
+# ------------------------------------------------------------------ service-token auth (for the bot / CLI), alongside Google SSO
+SERVICE_TOKEN_PATHS_PREFIX = "/claim-status"
+SERVICE_TOKEN_EXACT_PATHS = frozenset({"/health", "/claim-status"})
+
+
+def service_token() -> str | None:
+    value = (os.environ.get("SERVICE_TOKEN") or "").strip()
+    return value or None
+
+
+def _presented_service_token(request: Request) -> str | None:
+    header = request.headers.get("authorization") or ""
+    if header[:7].lower() == "bearer ":
+        return header[7:].strip() or None
+    alt = (request.headers.get("x-service-token") or "").strip()
+    return alt or None
+
+
+def service_token_path_allowed(path: str) -> bool:
+    return path in SERVICE_TOKEN_EXACT_PATHS or path.startswith(SERVICE_TOKEN_PATHS_PREFIX + "/")
+
+
+def service_token_matches(presented: str | None, expected: str | None) -> bool:
+    """Constant-time comparison (hash both sides so lengths don't leak through compare_digest)."""
+    if not presented or not expected:
+        return False
+    return hmac.compare_digest(hashlib.sha256(presented.encode()).digest(), hashlib.sha256(expected.encode()).digest())
+
 
 
 _CODE_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
@@ -266,6 +297,17 @@ async def auth_gate(request: Request, call_next):
         return await call_next(request)
     if oauth_configured() and _session_user(request):
         return await call_next(request)
+    expected = service_token()
+    if expected and service_token_path_allowed(path):
+        presented = _presented_service_token(request)
+        if presented is not None:
+            if service_token_matches(presented, expected):
+                request.state.actor = "service:bot"
+                response = await call_next(request)
+                log.info("service_auth actor=service:bot method=%s path=%s status=%s", request.method, path, response.status_code)
+                return response
+            log.warning("service_auth actor=service:bot rejected method=%s path=%s", request.method, path)
+            return JSONResponse({"detail": "Invalid service token"}, status_code=401)
     if not oauth_configured():
         if _wants_html(request):
             return login_page()

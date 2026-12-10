@@ -4,7 +4,7 @@
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const money = (v) => (v == null || v === "" ? "—" : Number(v).toLocaleString("en-US", { style: "currency", currency: "USD" }));
-  const st = { config: null, review: null, batch: null, poll: null, open: new Set(), filters: { problems: false, payer: "", bucket: "", category: "", q: "" } };
+  const st = { config: null, review: null, batch: null, poll: null, open: new Set(), rerunning: new Set(), filters: { problems: false, payer: "", bucket: "", category: "", q: "" } };
 
   const BUCKET_KIND = {
     paid: "good", finalized: "info", pending: "muted", acknowledged: "muted", partial: "warn", denied: "bad",
@@ -305,7 +305,7 @@
     const p = r.priority || {};
     const na = r.next_action || {};
     return `<div class="cs-plan">
-      <h4>${prioBadge(p)} ${esc(na.headline || "")}</h4>
+      <h4>${prioBadge(p)} ${esc(na.headline || "")} ${rerunButton(r)}</h4>
       <p class="small muted">${esc([na.who, na.where].filter(Boolean).join(" — "))}${p.due_by ? " · due " + esc(p.due_by) + " (" + esc(p.due_basis || "") + ")" : ""}${p.at_risk ? " · " + money(p.at_risk) + " at risk (" + esc(p.at_risk_note || "") + ")" : ""}</p>
       ${auto ? `<h4>What the app already did</h4><ul class="cs-auto">${auto}</ul>` : ""}
       <h4>Do this</h4><ol class="cs-steps">${steps || "<li>Nothing to do.</li>"}</ol>
@@ -377,12 +377,60 @@
     bindResults();
   }
 
+  function rowBusy(r) {
+    return st.rerunning.has(r.row) || ((st.batch && st.batch.rerunning_rows) || []).includes(r.row);
+  }
+
+  function rerunButton(r) {
+    const busy = rowBusy(r);
+    const batchBusy = st.batch && (st.batch.status === "running" || st.batch.status === "queued");
+    return `<button type="button" class="btn btn-ghost btn-sm cs-rerun-row" data-rerun-row="${r.row}" ${busy || batchBusy ? "disabled" : ""} aria-busy="${busy}">${
+      busy ? '<span class="cs-spinner" aria-hidden="true"></span> Re-running…' : "Re-run this row"}</button>`;
+  }
+
+  async function rerunRow(row) {
+    if (st.rerunning.has(row)) return;
+    st.rerunning.add(row);
+    renderBatch();
+    const bid = st.batch.id;
+    try {
+      await api(`/claim-status/batch/${encodeURIComponent(bid)}/rows/${encodeURIComponent(row)}/rerun`, { method: "POST" });
+      status(`Re-checking row ${row}…`, "is-ok");
+      await pollRowRerun(bid, row);
+    } catch (e) {
+      st.rerunning.delete(row);
+      status(e.message, "is-error");
+      renderBatch();
+    }
+  }
+
+  async function pollRowRerun(bid, row) {
+    for (let i = 0; i < 120; i++) {
+      await new Promise((res) => setTimeout(res, 1500));
+      let b;
+      try { b = await api("/claim-status/batch/" + encodeURIComponent(bid)); } catch (e) { continue; }
+      if (!st.batch || st.batch.id !== bid) { st.rerunning.delete(row); return; }
+      st.batch = b;
+      if (!(b.rerunning_rows || []).includes(row)) {
+        st.rerunning.delete(row);
+        const r = (b.results || []).find((x) => x.row === row) || {};
+        status(`Row ${row} re-checked: ${r.bucket_label || r.bucket || "updated"}.`, "is-ok");
+        renderBatch();
+        return;
+      }
+      renderBatch();
+    }
+    st.rerunning.delete(row);
+    status(`Row ${row} is taking longer than expected. Refresh the batch to see the latest result.`, "is-ok");
+    renderBatch();
+  }
+
   function resultRow(r) {
     const catShort = (r.category_description || "").split(/-(?=[A-Z])| - /)[0];
     const plain = [catShort, r.status_description].filter(Boolean).join(" — ");
     const code = [r.category, r.status_code].filter(Boolean).join(" / ");
     const open = st.open.has(r.row);
-    const flags = (r.flags || []).map((f) => `<span class="cs-flag" title="${esc(f.detail)}">${esc(f.code.replace(/_/g, " ").toLowerCase())}</span>`).join("");
+    const flags = (r.flags || []).map((f) => `<span class="cs-flag" title="${esc(f.detail)}">${esc(f.label || f.code.replace(/_/g, " ").toLowerCase())}</span>`).join("");
     const main = `<tr class="cs-row ${r.problem ? "is-problem" : ""}" data-row="${r.row}" id="cs-r-${r.row}">
       <td>${prioBadge(r.priority)}<div class="muted small">row ${r.row}</div>${r.priority && r.priority.due_by ? "<div class=\"small\">due " + esc(r.priority.due_by) + "</div>" : ""}</td>
       <td>${r.problem ? badge("Problem", "bad") : badge("OK", "good")}<div>${badge(r.bucket_label || r.bucket, BUCKET_KIND[r.bucket])}</div></td>
@@ -398,7 +446,7 @@
       <td>${esc(r.check_number || "—")}</td>
       <td>${esc(r.payer_claim_number || "—")}</td>
       <td class="cs-cause">${esc(r.root_cause || "")}<div>${flags}</div></td>
-      <td class="cs-cause">${esc(r.recommended_action || "")}</td>
+      <td class="cs-cause">${esc(r.recommended_action || "")}<div class="cs-row-actions">${rerunButton(r)}</div></td>
       <td class="small">${esc(r.matched_attempt || (r.attempts && r.attempts.length ? "no match" : "—"))}</td>
     </tr>`;
     return main + (open ? detailRow(r) : "");
@@ -406,8 +454,8 @@
 
   function detailRow(r) {
     const actions = (r.actions || []).map((a) => `<li>${esc(a)}</li>`).join("");
-    const flags = (r.flags || []).map((f) => `<li><strong>${esc(f.code)}</strong>: ${esc(f.detail)}</li>`).join("");
-    const attempts = (r.attempts || []).map((a) => `<li>${esc(a.label)} → ${esc(a.outcome)}${a.categories && a.categories.length ? " (" + esc(a.categories.join(",")) + (a.status_codes && a.status_codes.length ? " / " + esc(a.status_codes.join(",")) : "") + ")" : ""}${a.http_status ? " HTTP " + esc(a.http_status) : ""}</li>`).join("");
+    const flags = (r.flags || []).map((f) => `<li><strong>${esc(f.label || f.code)}</strong>${f.label ? "" : ": " + esc(f.detail)}</li>`).join("");
+    const attempts = (r.attempts || []).map((a) => `<li>${esc(a.label)} → ${esc(a.outcome === "transient" ? "payer timed out" : a.outcome)}${a.categories && a.categories.length ? " (" + esc(a.categories.join(",")) + (a.status_codes && a.status_codes.length ? " / " + esc(a.status_codes.join(",")) : "") + ")" : ""}${a.http_status ? " HTTP " + esc(a.http_status) : ""}</li>`).join("");
     const lines = (r.service_lines || []).map((l) => {
       const s = (l.statuses || [])[0] || {};
       return `<tr><td>${esc(l.procedure || "")}${l.modifiers && l.modifiers.length ? "-" + esc(l.modifiers.join(",")) : ""}</td><td class="num">${money(l.billed)}</td><td class="num">${money(l.paid)}</td><td>${esc([s.category, s.status_code].filter(Boolean).join(" / "))}</td><td>${esc([s.category_description, s.status_description].filter(Boolean).join(" — "))}</td></tr>`;
@@ -436,6 +484,10 @@
       renderBatch();
       const el = document.getElementById("cs-r-" + n);
       if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }));
+    document.querySelectorAll(".cs-rerun-row").forEach((btn) => btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      rerunRow(Number(btn.dataset.rerunRow));
     }));
     document.querySelectorAll(".cs-row").forEach((tr) => tr.addEventListener("click", () => {
       const n = Number(tr.dataset.row);

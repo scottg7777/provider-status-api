@@ -93,9 +93,15 @@ def public_header(b: dict[str, Any]) -> dict[str, Any]:
         "progress": b.get("progress"),
         "runs": b.get("runs", 1),
         "totals": summary.get("totals"),
+        "rerunning_rows": list(b.get("rerunning_rows") or []),
     }
 
 
 def public_view(b: dict[str, Any]) -> dict[str, Any]:
     """Batch for the UI/API: header + results + summary (input rows stay on disk). Results mask names/DOB/member ID, except the corrections list (the corrected values the biller must key in)."""
-    return {**public_header(b), "summary": b.get("summary"), "results": b.get("results") or []}
+    import copy
+
+    import claim_status as cs
+
+    results = [cs.apply_plain_wording(copy.deepcopy(r)) if r else r for r in (b.get("results") or [])]
+    return {**public_header(b), "summary": b.get("summary"), "results": results}

@@ -531,7 +531,7 @@ async def run_eligibility(client: httpx.AsyncClient, res: dict[str, Any], data: 
     if not ctx.eligibility:
         return {**rec, "status": "skipped", "summary": "Automatic eligibility checks are turned off on this server (CLAIM_STATUS_AUTO_ELIGIBILITY=0)."}, None
     if ctx.auth_failed:
-        return {**rec, "status": "failed", "summary": "Not run: Stedi rejected the API key earlier in this batch."}, None
+        return {**rec, "status": "failed", "summary": "Not run: our connection to the claim status service needs attention; contact an admin."}, None
     payer_id = res.get("payer_id")
     if not payer_id:
         return {**rec, "status": "skipped", "summary": "Not run: the payer ID isn't resolved yet."}, None
@@ -551,7 +551,7 @@ async def run_eligibility(client: httpx.AsyncClient, res: dict[str, Any], data: 
             raw = await stedi_client.eligibility_check(client, body) if not ctx.mock else await _mock_eligibility(client, body)
         except PermissionError:
             ctx.auth_failed = True
-            return {**rec, "status": "failed", "summary": "Stedi rejected the API key (401/403), so the eligibility check could not run. Fix STEDI_API_KEY and use Re-run unresolved."}, None
+            return {**rec, "status": "failed", "summary": "Our connection to the claim status service needs attention, so the eligibility check could not run; contact an admin."}, None
         except stedi_client.StediEligibilityHTTPError as exc:
             last_summary = f"Stedi/the payer returned HTTP {exc.status_code} for the eligibility request."
             continue
@@ -906,8 +906,8 @@ def build_plan(kind: str, res: dict[str, Any], data: dict[str, Any], flags: set[
     elif kind == "retry":
         headline = "Re-run this claim (the check itself failed)"
         steps.append(res.get("root_cause") or "The check failed.")
-        steps.append("If the cause is the Stedi API key (401), ask an admin to update STEDI_API_KEY in Render; otherwise use Re-run unresolved in a few minutes.")
-        who, where = "Billing team (an admin if the API key is the cause)", "This tool (Re-run unresolved); Render dashboard for the key"
+        steps.append("Use 'Re-run this row' in a few minutes.")
+        who, where = "Billing team", "This tool (Re-run this row)"
     elif kind == "call_payer":
         headline = "Call the payer for a status" if "PAYER_NOT_SUPPORTED" not in flags else "Check status in the payer's portal or by phone (not available electronically)"
         steps.append(f"Check claim status in {portal} or call Provider Services with the patient account #, DOS and billed amount; ask what is holding the claim and when it will finalize.")
@@ -966,13 +966,13 @@ async def _do_era(client: httpx.AsyncClient, res: dict[str, Any], data: dict[str
     if not ctx.era:
         return {**rec, "status": "skipped", "summary": "Automatic ERA lookup is turned off on this server (CLAIM_STATUS_AUTO_ERA=0)."}, None
     if ctx.auth_failed:
-        return {**rec, "status": "failed", "summary": "Not run: Stedi rejected the API key earlier in this batch."}, None
+        return {**rec, "status": "failed", "summary": "Not run: our connection to the claim status service needs attention; contact an admin."}, None
     remit = _date(res.get("check_issue_date")) or _date(res.get("paid_date")) or _date(res.get("effective_date")) or _date(data.get("dos_from"))
     start = (remit or date.today()) - timedelta(days=ERA_SLACK_DAYS)
     try:
         await ctx.load_eras(client, start)
     except PermissionError:
-        return {**rec, "status": "failed", "summary": "Stedi rejected the API key (401/403), so the ERA could not be retrieved. Fix STEDI_API_KEY and use Re-run unresolved."}, None
+        return {**rec, "status": "failed", "summary": "Our connection to the claim status service needs attention, so the ERA could not be retrieved; contact an admin."}, None
     if ctx.era_error:
         return {**rec, "status": "failed", "summary": f"Stedi couldn't list ERAs ({ctx.era_error}); ERA delivery may not be enabled for this Stedi account."}, None
     entry = ctx.find(res, data)
@@ -980,7 +980,7 @@ async def _do_era(client: httpx.AsyncClient, res: dict[str, Any], data: dict[str
         try:
             await ctx.load_eras(client, start, force=True)
         except PermissionError:
-            return {**rec, "status": "failed", "summary": "Stedi rejected the API key (401/403), so the ERA could not be retrieved. Fix STEDI_API_KEY and use Re-run unresolved."}, None
+            return {**rec, "status": "failed", "summary": "Our connection to the claim status service needs attention, so the ERA could not be retrieved; contact an admin."}, None
         entry = ctx.find(res, data)
     if not entry:
         return {**rec, "status": "none", "summary": f"No matching 835 found among {len(ctx.entries)} ERA payment(s) Stedi has processed since {_fmt(start)}. "
@@ -1051,7 +1051,8 @@ async def decorate(client: httpx.AsyncClient, res: dict[str, Any], row: dict[str
     res["steps"] = plan["steps"]
     res["next_action"] = {k: plan[k] for k in ("kind", "headline", "who", "where")}
     res["priority"] = prio
-    return res
+    import claim_status as _cs  # late import: claim_status imports this module
+    return _cs.apply_plain_wording(res)
 
 
 def auto_failed(res: dict[str, Any]) -> bool:

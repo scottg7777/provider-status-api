@@ -592,6 +592,64 @@ def analyze(data: dict[str, Any], parsed: dict[str, Any] | None, claim: dict[str
     return _result(bucket, flags, cause, actions[0] if actions else action, actions)
 
 
+# ------------------------------------------------------------------ plain-language wording for payer timeouts and our own auth failures
+AUTH_FAILURE_TEXT = "Our connection to the claim status service needs attention; contact an admin."
+TIMEOUT_FLAG_LABEL = "Payer system timed out"
+
+
+def _payer_display(name: Any) -> str:
+    text = str(name or "").strip()
+    return text or "The payer"
+
+
+def possessive(name: str) -> str:
+    return name + ("'" if name.endswith("s") else "'s")
+
+
+def timeout_wording(payer_name: Any) -> dict[str, str]:
+    """Plain wording for a payer-unavailable / payer-timeout response (E1/E2/484/689 and similar)."""
+    payer = _payer_display(payer_name)
+    poss = possessive(payer)
+    return {
+        "root_cause": f"{poss} system timed out and didn't return a status.",
+        "action": f"Check this claim by calling {payer} or using {poss} provider portal. You can also try 'Re-run this row' later.",
+        "headline": f"Call or check the {payer} provider portal",
+    }
+
+
+def apply_plain_wording(res: dict[str, Any]) -> dict[str, Any]:
+    """Rewrite stored payer-timeout / 401 wording in plain language (also fixes results saved before this change)."""
+    if not isinstance(res, dict):
+        return res
+    flags = res.get("flags") or []
+    codes = {f.get("code") for f in flags if isinstance(f, dict)}
+    if "PAYER_UNAVAILABLE" in codes:
+        w = timeout_wording(res.get("payer_name"))
+        for f in flags:
+            if f.get("code") == "PAYER_UNAVAILABLE":
+                f["label"] = TIMEOUT_FLAG_LABEL
+                f["detail"] = TIMEOUT_FLAG_LABEL + "."
+        res["root_cause"] = w["root_cause"]
+        res["recommended_action"] = w["action"]
+        res["actions"] = [w["action"]]
+        res["steps"] = [w["root_cause"], w["action"]]
+        na = dict(res.get("next_action") or {})
+        na.update({"headline": w["headline"], "who": "Billing team", "where": f"{_payer_display(res.get('payer_name'))} provider portal / Provider Services phone line"})
+        res["next_action"] = na
+    elif "API_ERROR" in codes and any("authentication failed" in str(f.get("detail", "")).lower() for f in flags if isinstance(f, dict)):
+        for f in flags:
+            if f.get("code") == "API_ERROR":
+                f["label"] = "Connection problem"
+        res["root_cause"] = AUTH_FAILURE_TEXT
+        res["recommended_action"] = AUTH_FAILURE_TEXT
+        res["actions"] = [AUTH_FAILURE_TEXT]
+        res["steps"] = [AUTH_FAILURE_TEXT]
+        na = dict(res.get("next_action") or {})
+        na.update({"headline": "Ask an admin to check our claim status connection", "who": "Admin", "where": "Our claim status connection settings"})
+        res["next_action"] = na
+    return res
+
+
 def _result(bucket: str, flags: list[dict[str, str]], cause: str, action: str, actions: list[str]) -> dict[str, Any]:
     problem = bool(BUCKETS.get(bucket, {}).get("problem")) or any(f["code"] not in REVIEW_FLAGS for f in flags
                                                                   if f["code"] not in {"SEE_REMITTANCE"})
@@ -792,7 +850,9 @@ async def _check_claim(client: httpx.AsyncClient, row: dict[str, Any], resolver:
     if final == "transient":
         cats, codes, ents = _error_codes(parsed or {"errors": []})
         c, a = _rule_text(next(iter(sorted(cats)), None) or "E1", next(iter(sorted(codes)), None), None)
-        return {**base, **_result("error", [{"code": "PAYER_UNAVAILABLE", "detail": "Payer or Stedi temporarily unavailable (E1/E2/484/689)."}], c, "Retry later (Re-run unresolved).", [a, "Retry later (Re-run unresolved)."])}
+        w = timeout_wording(base.get("payer_name"))
+        return {**base, **_result("error", [{"code": "PAYER_UNAVAILABLE", "label": TIMEOUT_FLAG_LABEL, "detail": TIMEOUT_FLAG_LABEL + "."}],
+                                  w["root_cause"], w["action"], [w["action"]])}
     claim = None
     resolved = True
     others = 0
@@ -918,14 +978,14 @@ async def run_rows(client: httpx.AsyncClient, rows: list[dict[str, Any]], *, moc
         async with sem:
             if auth_failed.is_set():
                 res = {**_base_result(row), **_result("error", [{"code": "API_ERROR", "detail": "Stedi authentication failed"}],
-                                                      "Stedi rejected the API key.", "Fix STEDI_API_KEY and re-run.", ["Fix STEDI_API_KEY and re-run."])}
+                                                      AUTH_FAILURE_TEXT, AUTH_FAILURE_TEXT, [AUTH_FAILURE_TEXT])}
             else:
                 try:
                     res = await check_claim(client, row, resolver, mock=mock, batch_id=batch_id, sleep=sleep, today=today, actions=actions)
                 except PermissionError:
                     auth_failed.set()
                     res = {**_base_result(row), **_result("error", [{"code": "API_ERROR", "detail": "Stedi authentication failed"}],
-                                                          "Stedi rejected the API key.", "Fix STEDI_API_KEY and re-run.", ["Fix STEDI_API_KEY and re-run."])}
+                                                          AUTH_FAILURE_TEXT, AUTH_FAILURE_TEXT, [AUTH_FAILURE_TEXT])}
                 except Exception as exc:  # never let one row kill the batch; never log row data
                     log.warning("claim_status batch=%s row=%s unexpected=%s", batch_id, row.get("row"), exc.__class__.__name__)
                     res = {**_base_result(row), **_result("error", [{"code": "API_ERROR", "detail": exc.__class__.__name__}],

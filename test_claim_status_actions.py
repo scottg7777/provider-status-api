@@ -113,7 +113,7 @@ async def test_eligibility_failure_falls_back_to_manual_steps_with_reason():
     state: dict[str, Any] = {}
     res = (await _run([scott_row()], scott_transport(state, elig_status=401)))[0]
     elig = next(a for a in res["auto_actions"] if a["key"] == "eligibility")
-    assert elig["status"] == "failed" and "STEDI_API_KEY" in elig["summary"]
+    assert elig["status"] == "failed" and "needs attention" in elig["summary"]
     assert any("Run an eligibility check" in s and "didn't work" in s for s in res["steps"])
     assert res["corrections"]  # still derived from the payer's 277 response
     assert res["corrections"][0]["source"].startswith("the payer's claim-status")
@@ -192,7 +192,7 @@ async def test_auth_failure_rows_still_get_a_plan():
 
     res = (await _run([_r("ZZPAID001")], httpx.MockTransport(handler)))[0]
     assert res["bucket"] == "error" and res["next_action"]["kind"] == "retry"
-    assert any("STEDI_API_KEY" in s for s in res["steps"]) and res["priority"]["tier"] == 2
+    assert any("needs attention; contact an admin" in s for s in res["steps"]) and not any("STEDI_API_KEY" in s for s in res["steps"]) and res["priority"]["tier"] == 2
 
 
 # ------------------------------------------------------------------ pure functions

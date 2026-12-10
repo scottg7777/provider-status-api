@@ -175,10 +175,15 @@ async def validate(payload: RowsIn, request: Request) -> dict[str, Any]:
     return {"rows": rows, "count": len(rows), "valid_count": sum(1 for r in rows if not r["errors"])}
 
 
-async def _run(app_state: Any, client: httpx.AsyncClient, batch: dict[str, Any], indices: list[int]) -> None:
+async def _run(app_state: Any, client: httpx.AsyncClient, batch: dict[str, Any], indices: list[int], *, single_row: bool = False) -> None:
     mock = batch["mode"] == "mock"
     lock = asyncio.Lock()
-    batch["status"] = "running"
+    rerun_rows = [batch["rows"][i].get("row") for i in indices] if single_row else []
+    if single_row:
+        # One-row re-run: keep the batch status as it is; track the row separately so the UI can show a row spinner.
+        batch["rerunning_rows"] = sorted(set(batch.get("rerunning_rows") or []) | set(rerun_rows))
+    else:
+        batch["status"] = "running"
     batch["progress"] = {"done": 0, "total": len(indices)}
     store.save(batch)
     rows = [batch["rows"][i] for i in indices]
@@ -197,19 +202,24 @@ async def _run(app_state: Any, client: httpx.AsyncClient, batch: dict[str, Any],
 
     try:
         await cs.run_rows(client, rows, mock=mock, batch_id=batch["id"], concurrency=concurrency(), on_result=on_result)
-        batch["status"] = "done"
+        if not single_row:
+            batch["status"] = "done"
     except Exception as exc:
-        batch["status"] = "failed"
+        if not single_row:
+            batch["status"] = "failed"
         batch["error"] = str(exc) if isinstance(exc, RuntimeError) else exc.__class__.__name__
-    batch["summary"] = cs.summarize([r for r in batch["results"] if r])
-    store.save(batch)
+    finally:
+        if single_row:
+            batch["rerunning_rows"] = [n for n in (batch.get("rerunning_rows") or []) if n not in rerun_rows]
+        batch["summary"] = cs.summarize([r for r in batch["results"] if r])
+        store.save(batch)
 
 
-def _start(request: Request, batch: dict[str, Any], indices: list[int]) -> None:
+def _start(request: Request, batch: dict[str, Any], indices: list[int], *, single_row: bool = False) -> None:
     tasks = getattr(request.app.state, "claim_tasks", None)
     if tasks is None:
         tasks = request.app.state.claim_tasks = {}
-    task = asyncio.create_task(_run(request.app.state, claim_client(request), batch, indices))
+    task = asyncio.create_task(_run(request.app.state, claim_client(request), batch, indices, single_row=single_row))
     tasks[batch["id"]] = task
     task.add_done_callback(lambda _t, bid=batch["id"]: tasks.pop(bid, None))
 
@@ -264,8 +274,11 @@ async def batches() -> dict[str, Any]:
 
 
 @router.get("/batch/{batch_id}")
-async def get_batch(batch_id: str) -> dict[str, Any]:
+async def get_batch(batch_id: str, request: Request) -> dict[str, Any]:
     b = _load(batch_id)
+    if b.get("rerunning_rows") and not _busy(request, batch_id, {**b, "status": "done"}):
+        b["rerunning_rows"] = []  # stale marker left by a restart mid-rerun
+        store.save(b)
     view = store.public_view(b)
     ordered = cs_actions.rank_results([r for r in view["results"] if r])  # most urgent first
     view["results"] = ordered
@@ -276,7 +289,7 @@ async def get_batch(batch_id: str) -> dict[str, Any]:
 @router.get("/batch/{batch_id}/export")
 async def export(batch_id: str, format: str = Query("xlsx", pattern="^(csv|xlsx)$"), problems_only: bool = False) -> Response:
     b = _load(batch_id)
-    results = cs_actions.rank_results([r for r in b.get("results") or [] if r])
+    results = cs_actions.rank_results([r for r in store.public_view(b)["results"] if r])
     if problems_only:
         results = [r for r in results if r.get("problem")]
     fname = f"claim-status-{batch_id}"
@@ -290,7 +303,7 @@ async def export(batch_id: str, format: str = Query("xlsx", pattern="^(csv|xlsx)
 @router.post("/batch/{batch_id}/rerun")
 async def rerun(batch_id: str, request: Request) -> dict[str, Any]:
     b = _load(batch_id)
-    if b.get("status") in {"running", "queued"}:
+    if _busy(request, batch_id, b):
         raise HTTPException(status_code=409, detail="This batch is still running.")
     mode = "mock" if mock_enabled() else "live"
     if b.get("mode") != mode:
@@ -305,6 +318,36 @@ async def rerun(batch_id: str, request: Request) -> dict[str, Any]:
     store.save(b)
     _start(request, b, indices)
     return {**store.public_header(b), "rerun_count": len(indices)}
+
+
+def _busy(request: Request, batch_id: str, b: dict[str, Any]) -> bool:
+    tasks = getattr(request.app.state, "claim_tasks", {}) or {}
+    task = tasks.get(batch_id)
+    return bool(task and not task.done()) or b.get("status") in {"running", "queued"}
+
+
+@router.post("/batch/{batch_id}/rows/{row_id}/rerun")
+async def rerun_row(batch_id: str, row_id: int, request: Request) -> dict[str, Any]:
+    """Re-check ONE claim row through Stedi (same search strategies as a normal run) and update that row in place."""
+    b = _load(batch_id)
+    if _busy(request, batch_id, b):
+        raise HTTPException(status_code=409, detail="This batch is still running. Wait for it to finish, then re-run the row.")
+    index = next((i for i, row in enumerate(b["rows"]) if row.get("row") == row_id), None)
+    if index is None:
+        raise HTTPException(status_code=404, detail=f"Row {row_id} is not in this batch.")
+    if row_id in (b.get("rerunning_rows") or []):
+        raise HTTPException(status_code=409, detail=f"Row {row_id} is already being re-run.")
+    if b["rows"][index].get("errors"):
+        raise HTTPException(status_code=400, detail=f"Row {row_id} has input errors, so it can't be checked. Fix them and re-run.")
+    mode = "mock" if mock_enabled() else "live"
+    if b.get("mode") != mode:
+        raise HTTPException(status_code=409, detail=f"This batch was run in {b.get('mode')} mode; the server is in {mode} mode.")
+    if mode == "live" and not stedi_client.is_configured():
+        raise HTTPException(status_code=400, detail=stedi_client.NOT_CONFIGURED_MESSAGE)
+    b["rerunning_rows"] = sorted(set(b.get("rerunning_rows") or []) | {row_id})
+    store.save(b)
+    _start(request, b, [index], single_row=True)
+    return {**store.public_header(b), "row": row_id, "rerun_started": True}
 
 
 @router.delete("/batch/{batch_id}")

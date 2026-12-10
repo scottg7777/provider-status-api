@@ -25,8 +25,14 @@ RUN useradd --system --uid 10001 --home-dir /app app \
     && mkdir -p /app/claim_status_data /app/payer_cache \
     && chmod 700 /app/claim_status_data \
     && chown -R app:app /app
-USER app
+
+# Start as root only long enough to take ownership of a mounted persistent disk (Render mounts disks as root),
+# then the entrypoint drops to the non-root app user (uid 10001) before uvicorn starts.
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod 755 /usr/local/bin/docker-entrypoint.sh
+
 
 EXPOSE 8080
 
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["sh", "-c", "uvicorn app:app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips='*' --no-access-log"]

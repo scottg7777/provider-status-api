@@ -22,7 +22,12 @@ _ID_RE = re.compile(r"^cs_[0-9]{8}_[0-9]{6}_[a-f0-9]{6}$")
 def data_dir() -> Path:
     path = Path(os.environ.get("CLAIM_STATUS_DATA_DIR") or DEFAULT_DIR)
     path.mkdir(parents=True, exist_ok=True)
-    os.chmod(path, 0o700)
+    try:
+        os.chmod(path, 0o700)
+    except PermissionError:
+        # A mounted disk we don't own: the container entrypoint chowns it at startup. Don't crash here;
+        # files inside are still written with mode 600.
+        pass
     return path
 
 
